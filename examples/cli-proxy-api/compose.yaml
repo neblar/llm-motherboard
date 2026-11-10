@@ -1,0 +1,32 @@
+services:
+  motherboard:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: llm-motherboard:local
+    pull_policy: build
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8317:8317"
+      - "127.0.0.1:1455:1455"
+      - "127.0.0.1:54545:54545"
+    volumes:
+      - data:/data
+      - type: bind
+        source: ./config.yaml
+        target: /CLIProxyAPI/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  data:

@@ -1,0 +1,24 @@
+config-version: 8
+
+server:
+  host: "0.0.0.0"
+  port: 8317
+  discovery:
+    enabled: false
+
+management:
+  allow-remote: false
+  secret-key: ""
+  disable-control-panel: true
+
+access:
+  api-keys:
+    - "replace-with-your-client-api-key"
+
+oauth:
+  auth-dir: "/data/auth"
+
+routing:
+  strategy: "round-robin"
+  retry:
+    request-retry: 0
