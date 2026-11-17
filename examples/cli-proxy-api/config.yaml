@@ -8,12 +8,12 @@ server:
 
 management:
   allow-remote: false
-  secret-key: ""
+  secret-key: "${MANAGEMENT_SECRET_KEY}"
   disable-control-panel: true
 
 access:
   api-keys:
-    - "replace-with-your-client-api-key"
+    - "${CLIENT_API_KEY}"
 
 oauth:
   auth-dir: "/data/auth"

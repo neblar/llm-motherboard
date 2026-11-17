@@ -6,6 +6,9 @@ services:
     image: llm-motherboard:local
     pull_policy: build
     restart: unless-stopped
+    environment:
+      CLIENT_API_KEY: ${CLIENT_API_KEY:?CLIENT_API_KEY must be set}
+      MANAGEMENT_SECRET_KEY: ${MANAGEMENT_SECRET_KEY:?MANAGEMENT_SECRET_KEY must be set}
     ports:
       - "127.0.0.1:8317:8317"
       - "127.0.0.1:1455:1455"
