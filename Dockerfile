@@ -10,7 +10,10 @@ FROM gcr.io/distroless/python3-debian13 AS runtime
 COPY --from=cli-proxy /CLIProxyAPI /CLIProxyAPI
 COPY --from=package /app /app
 ENV PYTHONPATH=/app \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    CLIPROXYAPI_EXECUTABLE=/CLIProxyAPI/CLIProxyAPI \
+    CLIPROXYAPI_CONFIG_TEMPLATE=/CLIProxyAPI/config.yaml \
+    CLIPROXYAPI_CONFIG=/data/config.yaml
 WORKDIR /CLIProxyAPI
 VOLUME /data
 EXPOSE 8317 1455 54545
