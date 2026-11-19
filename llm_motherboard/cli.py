@@ -14,5 +14,5 @@ class MotherboardCLI(ClassArgParser):
         Path("/data/config.yaml").write_text(config_template.substitute(os.environ))
 
         executable = "/CLIProxyAPI/CLIProxyAPI"
-        command = [executable, "-config", str(rendered_config), *arguments]
+        command = [executable, "-config", "/data/config.yaml", *arguments]
         os.execv(executable, command)

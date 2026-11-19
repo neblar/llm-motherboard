@@ -1,0 +1,28 @@
+services:
+  devcontainer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: llm-motherboard:v1
+    container_name: llm-motherboard
+    volumes:
+      # Mount SSH Keys as readonly
+      # Make sure that
+      #    git config's permission are root:$USER and chmod is 600
+      #    key's chmod is 600
+      - ~/.ssh:/root/.ssh:ro
+      # Mount gitconfig
+      - ~/.gitconfig:/root/.gitconfig:ro
+      # Mount working folder
+      - ..:/home/workspace
+      # Persist tooling state across container rebuilds (see `volumes:` below).
+      # The working folder is bind-mounted above, so frontend/node_modules and
+      # the .data dir already survive; these named volumes cover the things that
+      # live in the container's home dir and would otherwise be rebuilt slowly.
+      - pipenv-venvs:/root/.local/share
+    entrypoint: bash
+    stdin_open: true
+    tty: true
+
+volumes:
+  pipenv-venvs:

@@ -10,7 +10,7 @@ requires-python = ">=3.12"
 dependencies = ["class-argparse==0.1.4"]
 
 [project.optional-dependencies]
-dev = ["black>=24.10,<27", "flake8>=7.1,<8"]
+dev = ["black>=24.10,<27", "flake8>=7.1,<8", "pytest>=9.2,<10"]
 
 [tool.black]
 line-length = 88
