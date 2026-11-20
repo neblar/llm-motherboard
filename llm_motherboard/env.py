@@ -13,3 +13,7 @@ class Env:
     @property
     def CLIPROXYAPI_CONFIG(self) -> str:
         return os.environ["CLIPROXYAPI_CONFIG"]
+
+    @property
+    def PRIORITY_SYNC_INTERVAL_SECONDS(self) -> float:
+        return float(os.environ.get("PRIORITY_SYNC_INTERVAL_SECONDS", "10"))

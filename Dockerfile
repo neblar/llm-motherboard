@@ -1,4 +1,4 @@
-FROM eceasy/cli-proxy-api:v8.0.62 AS cli-proxy
+FROM eceasy/cli-proxy-api:v8.0.79 AS cli-proxy
 FROM python:3.13-slim-trixie AS package
 
 WORKDIR /opt/llm-motherboard
