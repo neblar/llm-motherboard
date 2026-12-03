@@ -8,6 +8,7 @@ from string import Template
 from class_argparse import ClassArgParser
 
 from llm_motherboard.env import Env
+from llm_motherboard.hub import ComponentHub
 from llm_motherboard.priorities import ProviderPriorities
 
 
@@ -23,14 +24,19 @@ class MotherboardCLI(ClassArgParser):
         config_text = config_template.substitute(os.environ)
         config_path.write_text(config_text)
         priorities = ProviderPriorities.from_config(config_text)
+        hub = ComponentHub.from_config(config_text)
 
         executable = self.__env.CLIPROXYAPI_EXECUTABLE
         command = [executable, "-config", str(config_path), *arguments]
-        if priorities is None:
+        if priorities is None and hub is None:
             os.execv(executable, command)
+        if hub is not None:
+            hub.start()
         sys.exit(self.__supervise(command, priorities))
 
-    def __supervise(self, command: list[str], priorities: ProviderPriorities) -> int:
+    def __supervise(
+        self, command: list[str], priorities: ProviderPriorities | None
+    ) -> int:
         self.__proxy = subprocess.Popen(command)
         for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(signum, self.__forward_signal)
@@ -40,7 +46,8 @@ class MotherboardCLI(ClassArgParser):
             try:
                 return self.__proxy.wait(timeout=interval)
             except subprocess.TimeoutExpired:
-                priorities.try_apply()
+                if priorities is not None:
+                    priorities.try_apply()
 
     def __forward_signal(self, signum: int, _frame: object) -> None:
         self.__proxy.send_signal(signum)

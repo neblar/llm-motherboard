@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Overview | LLM Motherboard</title>
+  <style>
+    :root { color-scheme: light; --ink: #202728; --muted: #626b6d; --line: #dce1e2; --accent: #087c63; --error: #aa263b; }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); background: #f7f9f9; font-family: "IBM Plex Sans", "Trebuchet MS", sans-serif; letter-spacing: 0; }
+    .shell { min-height: 100vh; display: grid; grid-template-columns: 224px minmax(0, 1fr); }
+    .sidebar { background: #fff; border-right: 1px solid var(--line); padding: 28px 16px; }
+    .brand { display: flex; align-items: center; gap: 12px; padding: 0 8px 30px; color: var(--ink); text-decoration: none; }
+    .brand strong { font-size: 17px; }
+    .mark { width: 28px; height: 28px; flex-shrink: 0; display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; }
+    .mark span { background: var(--accent); border-radius: 2px; }
+    .mark span:last-child { background: #deaa36; }
+    nav { display: grid; gap: 6px; }
+    nav a { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 4px; color: var(--muted); text-decoration: none; }
+    nav a:hover { background: #f1f5f4; }
+    nav a[aria-current="page"] { color: #11614f; background: #e5efec; font-weight: 600; }
+    .nav-symbol { width: 20px; text-align: center; font-size: 20px; line-height: 1; }
+    .workspace { min-width: 0; }
+    .topbar { min-height: 76px; padding: 18px 32px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 16px; background: #fff; }
+    .topbar strong { font-size: 14px; font-weight: 500; color: var(--muted); }
+    #signout { margin-left: auto; }
+    main { max-width: 1200px; margin: 0 auto; padding: 36px 32px; }
+    .heading { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin-bottom: 24px; }
+    h1 { font-size: 28px; margin: 0; font-weight: 600; }
+    h2 { font-size: 18px; margin: 0; font-weight: 600; }
+    #count { padding: 4px 9px; border-radius: 4px; background: #e6edee; font-size: 14px; }
+    #refresh { margin-left: auto; }
+    button { min-height: 40px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--ink); font: inherit; cursor: pointer; }
+    button:hover { background: #edf3f2; }
+    button:disabled { opacity: .5; cursor: wait; }
+    button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid #deaa36; outline-offset: 3px; }
+    #login { max-width: 440px; margin: 44px 0; }
+    label { display: block; margin-bottom: 10px; font-weight: 600; }
+    .credentials { display: flex; gap: 10px; }
+    input { width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid #aebabb; border-radius: 4px; background: #fff; font: inherit; }
+    #message { color: var(--muted); margin: 16px 0; min-height: 24px; overflow-wrap: anywhere; }
+    #message.error { color: var(--error); }
+    .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin: 28px 0 40px; padding: 24px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .metrics dt { font-size: 13px; color: var(--muted); margin-bottom: 12px; }
+    .metrics dd { font-size: 28px; margin: 0; overflow-wrap: anywhere; }
+    #last-sync { font-size: 20px; }
+    .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+    .section-heading a { font-size: 14px; color: var(--accent); }
+    #project-list { list-style: none; padding: 0; margin: 0; }
+    #project-list li { padding: 18px 0; border-bottom: 1px solid var(--line); }
+    #project-list a { color: var(--ink); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+    #project-list a:hover { text-decoration: underline; }
+    #project-list small { display: block; color: var(--muted); margin-top: 6px; overflow-wrap: anywhere; }
+    .empty { text-align: center; padding: 48px 16px; border-bottom: 1px solid var(--line); color: var(--muted); }
+    .install { margin: 24px 0 32px; }
+    .install-control { display: flex; align-items: flex-start; gap: 12px; }
+    #install-command { width: 100%; min-width: 0; resize: vertical; padding: 12px; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--ink); font-family: "IBM Plex Mono", "DejaVu Sans Mono", monospace; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+    #install-command:focus-visible { outline: 3px solid #deaa36; outline-offset: 3px; }
+    #copy-command { flex-shrink: 0; }
+    .reveal-key { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; font-size: 13px; font-weight: 400; }
+    .reveal-key input { width: 16px; height: 16px; padding: 0; accent-color: var(--accent); }
+    #copy-status { min-height: 20px; margin: 8px 0 0; font-size: 13px; color: var(--muted); }
+    .setup-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin: 24px 0; }
+    .setup-fields .wide { grid-column: 1 / -1; }
+    select { width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid #aebabb; border-radius: 4px; background: #fff; font: inherit; color: var(--ink); }
+    fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+    legend { font-weight: 600; margin-bottom: 10px; }
+    .choices, .setup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+    .choices label { display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 400; }
+    .choices input { width: 16px; height: 16px; padding: 0; accent-color: var(--accent); }
+    .command-field { width: 100%; min-width: 0; resize: vertical; padding: 12px; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--ink); font-family: "IBM Plex Mono", "DejaVu Sans Mono", monospace; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+    .feedback { min-height: 20px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+    .integration-tabs { display: flex; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+    .integration-tabs [aria-selected="true"] { background: #e5efec; color: #11614f; border-color: #9ec7ba; }
+    .integration { margin-top: 32px; padding-top: 24px; border-top: 1px solid var(--line); }
+    .action-link { display: inline-flex; align-items: center; min-height: 40px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--ink); text-decoration: none; }
+    .action-link:hover { background: #edf3f2; }
+    .table-wrap { overflow-x: auto; border-top: 1px solid var(--line); }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th { font-size: 12px; text-transform: uppercase; color: var(--muted); padding: 14px 12px; font-weight: 600; background: #edf1f1; }
+    td { padding: 20px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    td:first-child { font-weight: 600; }
+    .root { font-family: "IBM Plex Mono", "DejaVu Sans Mono", monospace; font-size: 13px; overflow-wrap: anywhere; min-width: 180px; max-width: 360px; }
+    .permissions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .permission { font-size: 12px; padding: 3px 7px; border-radius: 3px; background: #e5efec; color: #11614f; }
+    td time { font-size: 13px; white-space: nowrap; }
+    [hidden] { display: none !important; }
+    @media (max-width: 760px) {
+      .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+      .sidebar { padding: 18px 16px 0; border-right: 0; border-bottom: 1px solid var(--line); }
+      .brand { padding: 0 0 18px; }
+      nav { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 12px; }
+      nav a { padding: 10px 12px; }
+      .topbar { min-height: 64px; padding: 12px 16px; }
+      main { padding: 28px 16px; }
+      h1 { font-size: 24px; }
+      .metrics { gap: 16px; }
+      .metrics dd { font-size: 24px; }
+      #last-sync { font-size: 16px; }
+      .setup-fields { grid-template-columns: minmax(0, 1fr); }
+      td, th { padding-left: 8px; padding-right: 8px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#/overview">
+        <div class="mark" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+        <strong>LLM Motherboard</strong>
+      </a>
+      <nav aria-label="Dashboard pages">
+        <a href="#/overview" data-page="overview" aria-current="page"><span class="nav-symbol" aria-hidden="true">&#9638;</span>Overview</a>
+        <a href="#/components" data-page="components"><span class="nav-symbol" aria-hidden="true">&#8862;</span>Components</a>
+        <a href="#/integrations" data-page="integrations"><span class="nav-symbol" aria-hidden="true">&#9881;</span>Integrations</a>
+      </nav>
+    </aside>
+    <div class="workspace">
+      <header class="topbar"><strong>Motherboard dashboard</strong><button id="signout" type="button" hidden>Sign out</button></header>
+      <main>
+        <div class="heading">
+          <h1 id="page-title">Overview</h1><span id="count" hidden>0 connected</span>
+          <button id="refresh" type="button" hidden>Refresh</button>
+        </div>
+        <form id="login">
+          <label for="key">Client API key</label>
+          <div class="credentials">
+            <input id="key" type="password" required autocomplete="off" spellcheck="false">
+            <button class="primary" id="signin" type="submit">Sign in</button>
+          </div>
+        </form>
+        <p id="message" role="status" aria-live="polite">Not signed in.</p>
+        <div id="content" hidden>
+          <section id="overview-page" aria-label="Motherboard overview">
+            <dl class="metrics">
+              <div><dt>Connected projects</dt><dd id="project-total">0</dd></div>
+              <div><dt>Read-only projects</dt><dd id="readonly-total">0</dd></div>
+              <div><dt>Last refreshed</dt><dd><time id="last-sync">-</time></dd></div>
+            </dl>
+            <div class="section-heading"><h2>Connected projects</h2><a href="#/components">View components</a></div>
+            <ul id="project-list"></ul>
+            <div id="overview-empty" class="empty" hidden>No components connected.</div>
+          </section>
+          <section id="components-page" aria-label="Connected components" hidden>
+            <div class="install">
+              <div class="setup-fields">
+                <div><label for="component-name">Component name</label><input id="component-name" placeholder="Project folder name" maxlength="64" pattern="[A-Za-z0-9._\-]+"></div>
+                <fieldset><legend>Permissions</legend><div class="choices"><label><input id="read-only" type="checkbox">Read only</label></div></fieldset>
+              </div>
+              <label for="install-command">Install command</label>
+              <div class="install-control">
+                <textarea id="install-command" rows="3" readonly spellcheck="false" autocomplete="off"></textarea>
+                <button id="copy-command" type="button">Copy</button>
+              </div>
+              <label class="reveal-key"><input id="reveal-key" type="checkbox">Show API key</label>
+              <p id="copy-status" role="status" aria-live="polite"></p>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th scope="col">Name</th><th scope="col">Project root</th><th scope="col">Permissions</th><th scope="col">Connected</th><th scope="col">Last seen</th></tr></thead>
+                <tbody id="rows"></tbody>
+              </table>
+            </div>
+            <div id="empty" class="empty" hidden>No components connected.</div>
+          </section>
+          <section id="setup-page" aria-label="Integrations" hidden>
+            <p id="setup-status" class="feedback" role="status" aria-live="polite"></p>
+            <div id="vscode-setup" class="integration" role="tabpanel" aria-labelledby="tab-copilot">
+              <h2>VS Code</h2>
+              <p>Choose a gateway model in VS Code after connecting. The extension refreshes the live model catalog automatically.</p>
+              <div class="setup-actions" style="margin-top:16px">
+                <a class="action-link" href="/vscode-provider.vsix" download>Download VS Code extension</a>
+                <button id="connect-vscode" class="primary" type="button" disabled>Connect LLM Motherboard</button>
+              </div>
+              <p>In a local (non-remote) VS Code window, run <strong>Extensions: Install from VSIX...</strong> and select the downloaded file (from a remote window it installs into the remote instead). Reload remote windows when VS Code asks.</p>
+            </div>
+            <p id="vscode-status" class="feedback" role="status" aria-live="polite"></p>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+  <script>
+    const login = document.querySelector('#login');
+    const keyInput = document.querySelector('#key');
+    const message = document.querySelector('#message');
+    const content = document.querySelector('#content');
+    const rows = document.querySelector('#rows');
+    const projectList = document.querySelector('#project-list');
+    const count = document.querySelector('#count');
+    const signout = document.querySelector('#signout');
+    const refresh = document.querySelector('#refresh');
+    const signin = document.querySelector('#signin');
+    const installCommand = document.querySelector('#install-command');
+    const revealKey = document.querySelector('#reveal-key');
+    const copyStatus = document.querySelector('#copy-status');
+    const setupStatus = document.querySelector('#setup-status');
+    const vscodeStatus = document.querySelector('#vscode-status');
+    const connectVSCodeButton = document.querySelector('#connect-vscode');
+    const componentName = document.querySelector('#component-name');
+    const pages = {
+      overview: { title: 'Overview', element: document.querySelector('#overview-page') },
+      components: { title: 'Components', element: document.querySelector('#components-page') },
+      integrations: { title: 'Integrations', element: document.querySelector('#setup-page') },
+    };
+    let apiKey = '';
+    let loading = false;
+    let generation = 0;
+    let catalogLoaded = false;
+    let catalogLoading = false;
+    let connectingVSCode = false;
+    let apiAddress = '';
+
+    function route() {
+      const name = location.hash.slice(2);
+      if (name === 'setup') { location.replace('#/integrations'); return; }
+      if (!Object.hasOwn(pages, name)) {
+        location.replace('#/overview');
+        return;
+      }
+      for (const [pageName, page] of Object.entries(pages)) page.element.hidden = pageName !== name;
+      for (const link of document.querySelectorAll('nav [data-page]')) {
+        if (link.dataset.page === name) link.setAttribute('aria-current', 'page');
+        else link.removeAttribute('aria-current');
+      }
+      document.querySelector('#page-title').textContent = pages[name].title;
+      document.title = `${pages[name].title} | LLM Motherboard`;
+      count.hidden = content.hidden || name !== 'components';
+      if (name !== 'components') {
+        revealKey.checked = false;
+        updateInstallCommand();
+      }
+    }
+
+    function status(text, error = false) {
+      message.textContent = text;
+      message.classList.toggle('error', error);
+    }
+
+    function shellQuote(value) {
+      return "'" + value.replaceAll("'", "'\\''") + "'";
+    }
+
+    function buildInstallCommand(key) {
+      const name = componentName.value.trim();
+      const flags = (name ? ` --name ${shellQuote(name)}` : '') + (document.querySelector('#read-only').checked ? ' --read-only' : '');
+      return `curl -fsSL -H ${shellQuote(`Authorization: Bearer ${key}`)} ${shellQuote(`${location.origin}/connect.sh`)} | bash -s --${flags}`;
+    }
+
+    function updateInstallCommand() {
+      const valid = !componentName.value || /^[A-Za-z0-9._-]{1,64}$/.test(componentName.value.trim());
+      componentName.setCustomValidity(valid ? '' : 'Use letters, numbers, dots, underscores, or hyphens.');
+      document.querySelector('#copy-command').disabled = !apiKey || !valid;
+      const command = apiKey && valid ? buildInstallCommand(revealKey.checked ? apiKey : '********') : '';
+      if (installCommand.value !== command) installCommand.value = command;
+    }
+
+    async function copyInstallCommand() {
+      if (apiKey && installCommand.value) await copyText(buildInstallCommand(apiKey), copyStatus);
+    }
+
+    async function copyText(command, feedback) {
+      const currentGeneration = generation;
+      if (!apiKey || !command) return;
+      try {
+        if (navigator.clipboard && isSecureContext) {
+          await navigator.clipboard.writeText(command);
+        } else {
+          const temporary = document.createElement('textarea');
+          temporary.value = command;
+          temporary.setAttribute('aria-hidden', 'true');
+          temporary.style.cssText = 'position:fixed;left:-9999px;top:0';
+          const previousFocus = document.activeElement;
+          document.body.append(temporary);
+          try {
+            temporary.focus();
+            temporary.select();
+            if (!document.execCommand('copy')) throw new Error('Clipboard unavailable');
+          } finally {
+            temporary.remove();
+            previousFocus?.focus();
+          }
+        }
+        if (currentGeneration === generation) feedback.textContent = 'Copied.';
+      } catch {
+        if (currentGeneration === generation) feedback.textContent = 'Clipboard unavailable.';
+      }
+    }
+
+    function extensionHubAddress() {
+      return location.origin;
+    }
+
+    function updateSetupCommand() {
+      connectVSCodeButton.disabled = !apiKey || !apiAddress || connectingVSCode;
+    }
+
+    async function loadSetup() {
+      if (!apiKey || catalogLoading) return;
+      catalogLoading = true;
+      const currentGeneration = generation;
+      setupStatus.textContent = 'Loading gateway models...';
+      try {
+        const response = await fetch('/setup', {headers:{Authorization:`Bearer ${apiKey}`}, cache:'no-store', signal:AbortSignal.timeout(15000)});
+        if (currentGeneration !== generation) return;
+        if (response.status === 401) { signOut(); status('Invalid client API key.', true); return; }
+        if (!response.ok) throw new Error(`Gateway catalog returned HTTP ${response.status}.`);
+        const data = await response.json();
+        if (currentGeneration !== generation) return;
+        const address = new URL(location.origin);
+        address.port = data.api_port;
+        address.pathname = '/v1';
+        apiAddress = address.href.replace(/\/$/, '');
+        setupStatus.textContent = !data.models.length
+          ? 'No models available from the gateway.'
+          : `${data.models.length} gateway models available. Choose one in VS Code.`;
+        updateSetupCommand();
+      } catch (error) {
+        if (currentGeneration === generation) setupStatus.textContent = error.message;
+      } finally {
+        if (currentGeneration === generation) catalogLoaded = true;
+        catalogLoading = false;
+      }
+    }
+
+    async function connectVSCode() {
+      const address = apiAddress;
+      if (!apiKey || !address || connectingVSCode) return;
+      const currentGeneration = generation;
+      connectingVSCode = true;
+      updateSetupCommand();
+      vscodeStatus.textContent = 'Creating a one-time VS Code connection...';
+      try {
+        const response = await fetch('/setup/pair', {
+          method: 'POST',
+          headers: {Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'},
+          body: JSON.stringify({address}),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (currentGeneration !== generation) return;
+        if (response.status === 401) { signOut(); status('Invalid client API key.', true); return; }
+        if (!response.ok) {
+          const error = await response.json();
+          throw new Error(error.error || `Pairing returned HTTP ${response.status}.`);
+        }
+        const pairing = await response.json();
+        if (currentGeneration !== generation) return;
+        const handoff = new URL('vscode://llm-motherboard.llm-motherboard-vscode-provider/connect');
+        handoff.searchParams.set('hub', extensionHubAddress());
+        handoff.searchParams.set('code', pairing.code);
+        vscodeStatus.textContent = 'Waiting for the VS Code extension. Confirm the connection in VS Code.';
+        const launch = document.createElement('a');
+        launch.href = handoff.toString();
+        launch.target = '_blank';
+        launch.rel = 'noopener';
+        launch.hidden = true;
+        document.body.append(launch);
+        launch.click();
+        launch.remove();
+        void watchVSCodePair(pairing.code, currentGeneration);
+      } catch (error) {
+        if (currentGeneration === generation) vscodeStatus.textContent = error.message;
+      } finally {
+        connectingVSCode = false;
+        updateSetupCommand();
+      }
+    }
+
+    async function watchVSCodePair(code, currentGeneration) {
+      const expiresAt = Date.now() + 120000;
+      while (currentGeneration === generation && Date.now() < expiresAt) {
+        try {
+          const response = await fetch(`/setup/pair/status?code=${encodeURIComponent(code)}`, {
+            headers: {Authorization:`Bearer ${apiKey}`},
+            cache: 'no-store',
+            signal: AbortSignal.timeout(10000),
+          });
+          if (currentGeneration !== generation) return;
+          if (response.status === 401) { signOut(); status('Invalid client API key.', true); return; }
+          if (!response.ok) throw new Error(`Pairing status returned HTTP ${response.status}.`);
+          const data = await response.json();
+          if (data.status === 'connected') {
+            vscodeStatus.textContent = 'Live gateway models are ready in VS Code Chat.';
+            return;
+          }
+          if (data.status === 'failed') {
+            vscodeStatus.textContent = 'VS Code could not finish connecting. Check the VS Code message and retry.';
+            return;
+          }
+          if (data.status === 'expired') {
+            vscodeStatus.textContent = 'No response from VS Code. Confirm the extension is installed, then retry.';
+            return;
+          }
+          vscodeStatus.textContent = data.status === 'connecting'
+            ? 'VS Code received the setup. Verifying the selected model...'
+            : 'Waiting for VS Code. Confirm the connection prompt in VS Code.';
+        } catch (error) {
+          if (currentGeneration === generation) vscodeStatus.textContent = `Waiting for VS Code. ${error.message}`;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      if (currentGeneration === generation) {
+        vscodeStatus.textContent = 'No response from VS Code. Confirm the extension is installed, then retry.';
+      }
+    }
+
+    function signOut() {
+      generation += 1;
+      apiKey = '';
+      keyInput.value = '';
+      revealKey.checked = false;
+      installCommand.value = '';
+      copyStatus.textContent = '';
+      setupStatus.textContent = vscodeStatus.textContent = '';
+      apiAddress = '';
+      catalogLoaded = false;
+      updateSetupCommand();
+      rows.replaceChildren();
+      projectList.replaceChildren();
+      document.querySelector('#project-total').textContent = '0';
+      document.querySelector('#readonly-total').textContent = '0';
+      document.querySelector('#last-sync').textContent = '-';
+      document.querySelector('#last-sync').removeAttribute('datetime');
+      content.hidden = signout.hidden = refresh.hidden = count.hidden = true;
+      login.hidden = false;
+      status('Not signed in.');
+    }
+
+    function render(components) {
+      rows.replaceChildren();
+      projectList.replaceChildren();
+      for (const component of components) {
+        const item = document.createElement('li');
+        const link = document.createElement('a');
+        link.href = '#/components';
+        link.textContent = component.name;
+        const root = document.createElement('small');
+        root.textContent = component.root;
+        item.append(link, root);
+        projectList.append(item);
+        const row = document.createElement('tr');
+        for (const field of ['name', 'root', 'allow', 'connected_at', 'last_seen']) {
+          const cell = document.createElement('td');
+          if (field === 'allow') {
+            const permissions = document.createElement('div');
+            permissions.className = 'permissions';
+            for (const kind of component.allow) {
+              const badge = document.createElement('span');
+              badge.className = 'permission';
+              badge.textContent = kind;
+              permissions.append(badge);
+            }
+            cell.append(permissions);
+          } else if (field.endsWith('_at') || field === 'last_seen') {
+            const date = new Date(component[field] * 1000);
+            const time = document.createElement('time');
+            time.dateTime = date.toISOString();
+            time.textContent = date.toLocaleString();
+            cell.append(time);
+          } else {
+            cell.textContent = component[field];
+            if (field === 'root') cell.className = 'root';
+          }
+          row.append(cell);
+        }
+        rows.append(row);
+      }
+      document.querySelector('#project-total').textContent = components.length;
+      document.querySelector('#readonly-total').textContent = components.filter(component => component.allow.length === 1 && component.allow[0] === 'read').length;
+      const now = new Date();
+      const lastSync = document.querySelector('#last-sync');
+      lastSync.dateTime = now.toISOString();
+      lastSync.textContent = now.toLocaleTimeString();
+      count.textContent = `${components.length} connected`;
+      document.querySelector('#empty').hidden = components.length !== 0;
+      document.querySelector('#overview-empty').hidden = components.length !== 0;
+      content.hidden = signout.hidden = refresh.hidden = false;
+      login.hidden = true;
+      keyInput.value = '';
+      updateInstallCommand();
+      route();
+    }
+
+    async function load() {
+      if (!apiKey || loading) return;
+      loading = true;
+      refresh.disabled = signin.disabled = true;
+      const currentGeneration = generation;
+      status('Refreshing motherboard...');
+      try {
+        const response = await fetch('/components', {
+          headers: { Authorization: `Bearer ${apiKey}` },
+          cache: 'no-store',
+          signal: AbortSignal.timeout(10000),
+        });
+        if (currentGeneration !== generation) return;
+        if (response.status === 401) {
+          signOut();
+          status('Invalid client API key.', true);
+          return;
+        }
+        if (!response.ok) throw new Error(`Hub returned HTTP ${response.status}.`);
+        const data = await response.json();
+        if (currentGeneration !== generation) return;
+        render(data.components);
+        status(`Updated ${new Date().toLocaleTimeString()}`);
+        if (!catalogLoaded) await loadSetup();
+      } catch (error) {
+        if (currentGeneration === generation) status(`Unable to refresh motherboard. ${error.message}`, true);
+      } finally {
+        loading = false;
+        refresh.disabled = signin.disabled = false;
+      }
+    }
+
+    login.addEventListener('submit', event => {
+      event.preventDefault();
+      apiKey = keyInput.value.trim();
+      load();
+    });
+    refresh.addEventListener('click', async () => { await load(); if (apiKey) await loadSetup(); });
+    signout.addEventListener('click', signOut);
+    revealKey.addEventListener('change', updateInstallCommand);
+    document.querySelector('#copy-command').addEventListener('click', copyInstallCommand);
+    componentName.addEventListener('input', updateInstallCommand);
+    document.querySelector('#read-only').addEventListener('change', updateInstallCommand);
+    connectVSCodeButton.addEventListener('click', connectVSCode);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        revealKey.checked = false;
+        updateInstallCommand();
+        updateSetupCommand();
+      }
+    });
+    addEventListener('hashchange', route);
+    route();
+    setInterval(() => { if (!document.hidden) load(); }, 5000);
+  </script>
+</body>
+</html>

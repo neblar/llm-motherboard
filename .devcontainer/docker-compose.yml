@@ -15,11 +15,16 @@ services:
       - ~/.gitconfig:/root/.gitconfig:ro
       # Mount working folder
       - ..:/home/workspace
+      # Mount docker sock
+      - /var/run/docker.sock:/var/run/docker.sock
       # Persist tooling state across container rebuilds (see `volumes:` below).
       # The working folder is bind-mounted above, so frontend/node_modules and
       # the .data dir already survive; these named volumes cover the things that
       # live in the container's home dir and would otherwise be rebuilt slowly.
       - pipenv-venvs:/root/.local/share
+    # Lets this container reach services published on the host, such as the motherboard.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     entrypoint: bash
     stdin_open: true
     tty: true

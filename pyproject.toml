@@ -19,3 +19,6 @@ target-version = ["py312"]
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["llm_motherboard*"]
+
+[tool.setuptools.package-data]
+llm_motherboard = ["templates/*"]
