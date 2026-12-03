@@ -3,7 +3,7 @@ set -euo pipefail
 
 hub="__HUB_URL__"
 api_key="__API_KEY__"
-root="$PWD"
+root="$(pwd -P)"
 name="$(basename "$root" | tr -c 'A-Za-z0-9._\n-' '-')"
 allow="exec,read,write"
 
@@ -50,6 +50,19 @@ resolve() {
   esac
 }
 
+resolve_workspace_path() {
+  local candidate
+  candidate="$(realpath -m -- "$(resolve "$1")")"
+  case "$candidate" in
+    "$root"|"$root"/*)
+      local resolved
+      resolved="$(realpath -e -- "$candidate" 2>/dev/null || true)"
+      if [[ -n "$resolved" && ( "$resolved" == "$root" || "$resolved" == "$root"/* ) ]]; then printf '%s' "$resolved"; else return 1; fi
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 report() {
   curl -sS -o /dev/null -X POST \
     -H "Authorization: Bearer $token" \
@@ -70,7 +83,7 @@ run_job() {
   path="$(resolve "$(header X-Job-Path)")"
   timeout="$(header X-Job-Timeout)"
   : > "$work/output"
-  if ! allowed "$kind"; then
+  if ! allowed "$kind" && ! { [[ "$kind" == "list" ]] && allowed "read"; }; then
     echo "$kind is not allowed by this component" > "$work/output"
     report "$id" 126
     return
@@ -85,7 +98,12 @@ run_job() {
       fi
       ;;
     read)
+      path="$(resolve_workspace_path "$(header X-Job-Path)")" || { echo "Path escapes the connected workspace" > "$work/output"; report "$id" 126; return; }
       cat -- "$path" > "$work/output" 2> "$work/error" || { status=$?; mv "$work/error" "$work/output"; }
+      ;;
+    list)
+      path="$(resolve_workspace_path "$(header X-Job-Path)")" || { echo "Path escapes the connected workspace" > "$work/output"; report "$id" 126; return; }
+      find "$path" -maxdepth 2 -type f -print 2> "$work/error" | head -200 > "$work/output" || { status=$?; mv "$work/error" "$work/output"; }
       ;;
     write)
       { mkdir -p -- "$(dirname -- "$path")" && cp -- "$work/body" "$path"; } > "$work/output" 2>&1 || status=$?

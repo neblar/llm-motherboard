@@ -13,6 +13,7 @@ from typing import Any
 import yaml
 
 from llm_motherboard.components import ComponentError, ComponentRegistry, Job
+from llm_motherboard.history import ChatHistory
 
 
 class ComponentHub:
@@ -29,10 +30,12 @@ class ComponentHub:
         port: int,
         api_port: int,
         api_keys: list[str],
+        history_path: str = ":memory:",
     ) -> None:
         self.__port = port
         self.__api_port = api_port
         self.__api_keys = api_keys
+        self.history = ChatHistory(history_path)
         self.__pairings: dict[str, dict[str, Any]] = {}
         self.__pairing_lock = threading.Lock()
         self.registry = ComponentRegistry(self.__STALE_AFTER_SECONDS)
@@ -60,7 +63,10 @@ class ComponentHub:
         if not api_keys:
             raise ValueError(f"{cls.__SECTION} requires access.api-keys")
         api_port = (config.get("server") or {}).get("port") or cls.__DEFAULT_API_PORT
-        return cls(port, api_port, api_keys)
+        history_path = (config.get("history") or {}).get("path", ":memory:")
+        if not isinstance(history_path, str) or not history_path:
+            raise ValueError("history.path must be a non-empty string")
+        return cls(port, api_port, api_keys, history_path)
 
     @property
     def port(self) -> int:
@@ -78,6 +84,7 @@ class ComponentHub:
         if self.__server:
             self.__server.shutdown()
             self.__server.server_close()
+        self.history.close()
 
     def is_authorized(self, api_key: str) -> bool:
         return api_key in self.__api_keys
@@ -107,6 +114,169 @@ class ComponentHub:
                 }
             ),
         }
+
+    def complete_chat(
+        self, api_key: str, conversation_id: str, model: str | None = None
+    ) -> dict[str, Any]:
+        try:
+            conversation = self.history.get(conversation_id)
+        except KeyError as error:
+            raise ComponentError(404, "conversation not found") from error
+        model = model if model is not None else conversation["model"]
+        if not model.strip():
+            raise ComponentError(400, "model is required")
+        gateway_messages: list[dict[str, Any]] = []
+        for item in conversation["messages"]:
+            if item["role"] == "tool":
+                try:
+                    detail = json.loads(item["content"])
+                except json.JSONDecodeError:
+                    detail = {"result": item["content"]}
+                gateway_messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "Workspace tool result (read-only):\n"
+                            + str(detail.get("result", ""))[:20000]
+                        ),
+                    }
+                )
+            else:
+                gateway_messages.append(
+                    {"role": item["role"], "content": item["content"]}
+                )
+        components = self.registry.list()
+        readable_components = [item for item in components if "read" in item.get("allow", [])]
+        tools = self.__agent_tools() if readable_components else []
+        if tools:
+            gateway_messages.insert(
+                0,
+                {
+                    "role": "system",
+                    "content": (
+                        "You can inspect connected workspaces when useful. The available "
+                        "component names and roots are: "
+                        + json.dumps([{"name": item["name"], "root": item["root"]} for item in readable_components])
+                        + ". Use list_files and read_file with the component name to inspect "
+                        "any connected workspace. Access is read-only: never claim to execute "
+                        "commands or change files. If no component is specified, choose the "
+                        "most relevant one based on the user's request."
+                    ),
+                },
+            )
+        for _ in range(5):
+            payload: dict[str, Any] = {
+                "model": model,
+                "messages": gateway_messages,
+                "stream": False,
+            }
+            if tools:
+                payload["tools"] = tools
+                payload["tool_choice"] = "auto"
+            response = self.__api("chat/completions", api_key, payload)
+            message = self.__completion_message(response)
+            calls = message.get("tool_calls")
+            if not calls:
+                content = message.get("content")
+                if not isinstance(content, str):
+                    raise ComponentError(502, "gateway returned an invalid chat completion")
+                self.history.append(conversation_id, [("assistant", content)])
+                return self.history.get(conversation_id)
+            gateway_messages.append(message)
+            self.__run_agent_tools(conversation_id, calls, gateway_messages)
+        raise ComponentError(502, "assistant exceeded the maximum tool-call rounds")
+
+    @staticmethod
+    def __agent_tools() -> list[dict[str, Any]]:
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": "list_files",
+                    "description": "List files under a relative directory in any connected readable component.",
+                    "parameters": {"type": "object", "properties": {"component": {"type": "string", "description": "Connected component name"}, "path": {"type": "string"}}, "required": ["component", "path"]},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "description": "Read a file from any connected readable component using its relative path.",
+                    "parameters": {"type": "object", "properties": {"component": {"type": "string", "description": "Connected component name"}, "path": {"type": "string"}}, "required": ["component", "path"]},
+                },
+            },
+        ]
+
+    @staticmethod
+    def __completion_message(response: dict[str, Any]) -> dict[str, Any]:
+        choices = response.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ComponentError(502, "gateway returned no chat completion")
+        message = choices[0].get("message")
+        if not isinstance(message, dict):
+            raise ComponentError(502, "gateway returned an invalid chat completion")
+        return message
+
+    def __run_agent_tools(
+        self,
+        conversation_id: str,
+        calls: list[Any],
+        gateway_messages: list[dict[str, Any]],
+    ) -> None:
+        for call in calls:
+            if not isinstance(call, dict):
+                raise ComponentError(502, "agent returned an invalid tool call")
+            function = call.get("function") or {}
+            if not isinstance(function, dict):
+                raise ComponentError(502, "agent returned an invalid tool function")
+            tool_name = function.get("name")
+            try:
+                arguments = json.loads(function.get("arguments") or "{}")
+            except json.JSONDecodeError as error:
+                raise ComponentError(502, "agent returned invalid tool arguments") from error
+            path = arguments.get("path") if isinstance(arguments, dict) else None
+            component_name = arguments.get("component") if isinstance(arguments, dict) else None
+            if tool_name not in {"list_files", "read_file"}:
+                raise ComponentError(400, "agent requested an unsupported tool")
+            if not isinstance(component_name, str) or not component_name:
+                raise ComponentError(400, "agent must choose a connected component")
+            if (
+                not isinstance(path, str)
+                or not path
+                or len(path) > 1024
+                or path.startswith("/")
+                or ".." in path.split("/")
+                or any(ord(char) < 32 for char in path)
+            ):
+                raise ComponentError(400, "agent tool paths must remain inside the component")
+            activity = json.dumps(
+                {"tool_call_id": call.get("id", ""), "name": tool_name, "component": component_name, "arguments": arguments, "status": "running"}
+            )
+            activity_id = self.history.append_tool_activity(conversation_id, activity)
+            try:
+                component = self.registry.get(component_name)
+                if "read" not in component.allow:
+                    raise ComponentError(403, f"component {component_name} does not allow read")
+                if tool_name == "list_files":
+                    safe_path = "." if path == "." else f"./{path}"
+                    job = component.submit(Job("list", safe_path, b"", self.timeout(None)))
+                else:
+                    job = component.submit(Job("read", path, b"", self.timeout(None)))
+                result = job.output.decode("utf-8", "replace")[:20000]
+                tool_id = call.get("id", "")
+                tool_record = json.dumps(
+                    {"tool_call_id": call.get("id", ""), "name": tool_name, "component": component_name, "arguments": arguments, "status": "complete", "result": result}
+                )
+                self.history.update_tool_activity(conversation_id, activity_id, tool_record)
+            except ComponentError as error:
+                tool_record = json.dumps(
+                    {"tool_call_id": call.get("id", ""), "name": tool_name, "component": component_name, "arguments": arguments, "status": "error", "result": str(error)}
+                )
+                self.history.update_tool_activity(conversation_id, activity_id, tool_record)
+                raise
+            gateway_messages.append(
+                {"role": "tool", "tool_call_id": tool_id, "content": result}
+            )
 
     def __api(
         self, path: str, api_key: str, payload: dict[str, Any] | None = None
@@ -259,6 +429,9 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
     def do_PUT(self) -> None:
         self.__dispatch("PUT")
 
+    def do_PATCH(self) -> None:
+        self.__dispatch("PATCH")
+
     def do_DELETE(self) -> None:
         self.__dispatch("DELETE")
 
@@ -350,6 +523,112 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
             case ("GET", ["components"]):
                 self.__require_client()
                 self.__json(200, {"components": hub.registry.list()})
+            case ("GET", ["components", name, "inventory"]):
+                self.__require_client()
+                component = hub.registry.get(name)
+                if "read" not in component.allow:
+                    raise ComponentError(403, f"component {name} does not allow read")
+                path = (query.get("path") or ["."])[0]
+                if path.startswith("/") or ".." in path.split("/"):
+                    raise ComponentError(400, "inventory path must remain inside the component")
+                job = component.submit(Job("list", path, b"", hub.timeout(None)))
+                if job.status:
+                    raise ComponentError(409, job.output.decode("utf-8", "replace"))
+                files = [line for line in job.output.decode("utf-8", "replace").splitlines() if line]
+                self.__json(200, {"component": name, "path": path, "files": files, "count": len(files)})
+            case ("GET", ["history"]):
+                self.__require_client()
+                self.__json(200, {"conversations": hub.history.list()})
+            case ("POST", ["history"]):
+                self.__require_client()
+                request = self.__json_body(body)
+                title = request.get("title", "New chat")
+                mode = request.get("mode", "chat")
+                model = request.get("model", "")
+                component = request.get("component", "")
+                if not all(isinstance(value, str) for value in (title, mode, model, component)):
+                    raise ComponentError(400, "title, mode, model, and component must be strings")
+                if mode not in {"chat", "agent"}:
+                    raise ComponentError(400, "mode must be chat or agent")
+                self.__json(201, hub.history.create(title, mode, model, component))
+            case ("GET", ["history", conversation_id]):
+                self.__require_client()
+                try:
+                    self.__json(200, hub.history.get(conversation_id))
+                except KeyError as error:
+                    raise ComponentError(404, "conversation not found") from error
+            case ("PATCH", ["history", conversation_id]):
+                self.__require_client()
+                request = self.__json_body(body)
+                title = request.get("title", "New chat")
+                mode = request.get("mode", "chat")
+                component = request.get("component", "")
+                if not all(isinstance(value, str) for value in (title, mode, component)):
+                    raise ComponentError(400, "title, mode, and component must be strings")
+                if mode not in {"chat", "agent"}:
+                    raise ComponentError(400, "mode must be chat or agent")
+                try:
+                    self.__json(200, hub.history.update(conversation_id, title, mode, component))
+                except KeyError as error:
+                    raise ComponentError(404, "conversation not found") from error
+            case ("PUT", ["history", conversation_id, "model"]):
+                self.__require_client()
+                model = self.__json_body(body).get("model")
+                if not isinstance(model, str):
+                    raise ComponentError(400, "model must be a string")
+                try:
+                    self.__json(200, hub.history.set_model(conversation_id, model))
+                except KeyError as error:
+                    raise ComponentError(404, "conversation not found") from error
+            case ("DELETE", ["history", conversation_id]):
+                self.__require_client()
+                try:
+                    hub.history.delete(conversation_id)
+                except KeyError as error:
+                    raise ComponentError(404, "conversation not found") from error
+                self.__raw(204, b"")
+            case ("POST", ["history", conversation_id, "clear"]):
+                self.__require_client()
+                try:
+                    self.__json(200, hub.history.clear(conversation_id))
+                except KeyError as error:
+                    raise ComponentError(404, "conversation not found") from error
+            case ("POST", ["history", conversation_id, "messages"]):
+                self.__require_client()
+                request = self.__json_body(body)
+                messages = request.get("messages")
+                if not isinstance(messages, list) or any(
+                    not isinstance(item, dict)
+                    or not isinstance(item.get("role"), str)
+                    or not isinstance(item.get("content"), str)
+                    for item in messages
+                ):
+                    raise ComponentError(400, "messages must be a list of role/content objects")
+                try:
+                    existing = hub.history.get(conversation_id)
+                    hub.history.append(
+                        conversation_id,
+                        [(item["role"], item["content"]) for item in messages],
+                    )
+                    if not existing["messages"] and existing["title"] == "New chat" and messages:
+                        first = messages[0]["content"].strip().replace("\n", " ")
+                        title = first[:52] + ("…" if len(first) > 52 else "")
+                        hub.history.update(
+                            conversation_id,
+                            title,
+                            existing["mode"],
+                            existing["component"],
+                        )
+                except KeyError as error:
+                    raise ComponentError(404, "conversation not found") from error
+                self.__json(200, hub.history.get(conversation_id))
+            case ("POST", ["history", conversation_id, "chat"]):
+                self.__require_client()
+                request = self.__json_body(body)
+                model = request.get("model")
+                if model is not None and not isinstance(model, str):
+                    raise ComponentError(400, "model must be a string")
+                self.__json(200, hub.complete_chat(self.__bearer(), conversation_id, model))
             case ("DELETE", ["components", name]):
                 if not hub.is_authorized(self.__bearer()):
                     hub.registry.authenticate(name, self.__bearer())

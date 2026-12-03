@@ -3,43 +3,72 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Overview | LLM Motherboard</title>
+  <title>Chat | LLM Motherboard</title>
   <style>
-    :root { color-scheme: light; --ink: #202728; --muted: #626b6d; --line: #dce1e2; --accent: #087c63; --error: #aa263b; }
+    :root { color-scheme: light; --ink: #17212b; --muted: #66717d; --line: #e2e8ee; --panel: #fff; --canvas: #f3f6f8; --accent: #1769e0; --accent-soft: #e8f0ff; --error: #aa263b; --shadow: 0 18px 50px rgba(23, 33, 43, .08); }
     * { box-sizing: border-box; }
-    body { margin: 0; color: var(--ink); background: #f7f9f9; font-family: "IBM Plex Sans", "Trebuchet MS", sans-serif; letter-spacing: 0; }
-    .shell { min-height: 100vh; display: grid; grid-template-columns: 224px minmax(0, 1fr); }
-    .sidebar { background: #fff; border-right: 1px solid var(--line); padding: 28px 16px; }
-    .brand { display: flex; align-items: center; gap: 12px; padding: 0 8px 30px; color: var(--ink); text-decoration: none; }
+    body { margin: 0; color: var(--ink); background: var(--canvas); font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; letter-spacing: 0; }
+    .shell { min-height: 100vh; display: block; }
+    .sidebar { display: none; }
+    .brand { display: flex; align-items: center; gap: 12px; padding: 0 8px 30px; color: #fff; text-decoration: none; }
     .brand strong { font-size: 17px; }
     .mark { width: 28px; height: 28px; flex-shrink: 0; display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; }
-    .mark span { background: var(--accent); border-radius: 2px; }
-    .mark span:last-child { background: #deaa36; }
+    .mark span { background: #5da0ff; border-radius: 5px; }
+    .mark span:last-child { background: #f6c85f; }
     nav { display: grid; gap: 6px; }
-    nav a { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 4px; color: var(--muted); text-decoration: none; }
-    nav a:hover { background: #f1f5f4; }
-    nav a[aria-current="page"] { color: #11614f; background: #e5efec; font-weight: 600; }
+    nav a { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 8px; color: #a9b5c1; text-decoration: none; }
+    nav a:hover { background: #1c2a38; color: #fff; }
+    nav a[aria-current="page"] { color: #fff; background: #245386; font-weight: 600; }
     .nav-symbol { width: 20px; text-align: center; font-size: 20px; line-height: 1; }
-    .workspace { min-width: 0; }
-    .topbar { min-height: 76px; padding: 18px 32px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 16px; background: #fff; }
+    .workspace { min-width: 0; min-height: 100dvh; display: flex; flex-direction: column; }
+    .topbar { position: sticky; top: 0; z-index: 5; min-height: 60px; padding: 10px clamp(16px, 3vw, 40px); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 18px; background: rgba(255,255,255,.96); backdrop-filter: blur(14px); }
     .topbar strong { font-size: 14px; font-weight: 500; color: var(--muted); }
     #signout { margin-left: auto; }
-    main { max-width: 1200px; margin: 0 auto; padding: 36px 32px; }
+    .top-brand { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+    .top-brand .mark { width: 24px; height: 24px; }
+    body:not(.authenticated) .topbar { justify-content: center; border-bottom-color: transparent; background: transparent; }
+    body:not(.authenticated) .top-brand strong { color: var(--ink); font-size: 15px; }
+    .top-nav { display: none; align-items: center; gap: 6px; }
+    body.authenticated .top-nav { display: flex; }
+    .top-nav a { padding: 9px 12px; color: var(--muted); text-decoration: none; border-radius: 8px; font-size: 14px; }
+    .top-nav a:hover, .top-nav a[aria-current="page"] { color: #1558b8; background: var(--accent-soft); }
+    .component-live { display: none; align-items: center; gap: 8px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; white-space: nowrap; }
+    body.authenticated .component-live { display: inline-flex; }
+    .live-dot { width: 8px; height: 8px; border-radius: 50%; background: #16a36a; box-shadow: 0 0 0 3px #dff5e9; }
+    main { max-width: 1600px; margin: 0 auto; padding: 20px clamp(16px, 3vw, 40px); }
+    main[data-page="chat"] { width: 100%; max-width: none; flex: 1 1 0; min-height: 0; padding: 10px 18px 14px; display: flex; flex-direction: column; }
+    main[data-page="chat"] > .heading { display: none; }
+    body.authenticated main[data-page="chat"] > #login, body.authenticated main[data-page="chat"] > #message { display: none; }
+    main[data-page="chat"] > #content { display: flex; flex: 1 1 0; min-height: 0; }
+    body:not(.authenticated) main { min-height: calc(100dvh - 60px); display: grid; align-content: start; }
+    body:not(.authenticated) main > .heading { display: none; }
+    body:not(.authenticated) main > #message { width: min(460px, calc(100% - 32px)); margin: -4px auto 0; }
     .heading { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin-bottom: 24px; }
     h1 { font-size: 28px; margin: 0; font-weight: 600; }
     h2 { font-size: 18px; margin: 0; font-weight: 600; }
     #count { padding: 4px 9px; border-radius: 4px; background: #e6edee; font-size: 14px; }
     #refresh { margin-left: auto; }
-    button { min-height: 40px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--ink); font: inherit; cursor: pointer; }
-    button:hover { background: #edf3f2; }
+    button { min-height: 40px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); font: inherit; cursor: pointer; }
+    button:hover { background: #f0f5fb; }
     button:disabled { opacity: .5; cursor: wait; }
-    button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    button.primary { background: var(--accent); color: #fff; border-color: var(--accent); box-shadow: 0 5px 14px rgba(23, 105, 224, .2); }
     button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid #deaa36; outline-offset: 3px; }
-    #login { max-width: 440px; margin: 44px 0; }
+    #login { width: min(460px, calc(100% - 32px)); margin: clamp(42px, 11vh, 120px) auto 16px; padding: 34px; border: 1px solid var(--line); border-radius: 20px; background: var(--panel); box-shadow: 0 24px 70px rgba(23,33,43,.12); }
+    .login-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 26px; }
+    .login-brand .mark { width: 34px; height: 34px; }
+    .login-brand strong { font-size: 17px; }
+    .login-copy { margin: 0 0 26px; }
+    .login-copy h1 { font-size: 25px; letter-spacing: -.03em; }
+    .login-copy p { margin: 8px 0 0; color: var(--muted); line-height: 1.5; }
+    .login-key { position: relative; }
+    .login-key input { min-height: 48px; padding-right: 68px; }
+    .login-key button { position: absolute; right: 5px; top: 5px; min-height: 38px; padding: 6px 9px; border: 0; color: var(--muted); font-size: 12px; }
+    #login .primary { min-height: 46px; flex: 0 0 auto; }
+    #login-help { margin: 16px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
     label { display: block; margin-bottom: 10px; font-weight: 600; }
     .credentials { display: flex; gap: 10px; }
-    input { width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid #aebabb; border-radius: 4px; background: #fff; font: inherit; }
-    #message { color: var(--muted); margin: 16px 0; min-height: 24px; overflow-wrap: anywhere; }
+    input { width: 100%; min-width: 0; padding: 11px 13px; border: 1px solid #c5d0da; border-radius: 8px; background: #fff; font: inherit; }
+    #message { color: var(--muted); margin: 16px auto 0; min-height: 24px; overflow-wrap: anywhere; }
     #message.error { color: var(--error); }
     .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin: 28px 0 40px; padding: 24px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
     .metrics dt { font-size: 13px; color: var(--muted); margin-bottom: 12px; }
@@ -71,6 +100,38 @@
     .choices input { width: 16px; height: 16px; padding: 0; accent-color: var(--accent); }
     .command-field { width: 100%; min-width: 0; resize: vertical; padding: 12px; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--ink); font-family: "IBM Plex Mono", "DejaVu Sans Mono", monospace; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
     .feedback { min-height: 20px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+    #chat-page { display: flex; flex: 1 1 0; width: 100%; min-width: 0; min-height: 0; flex-direction: column; }
+    .chat-shell { display: grid; grid-template-columns: 245px minmax(0, 1fr); flex: 1 1 0; min-width: 0; min-height: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); box-shadow: 0 8px 30px rgba(23,33,43,.06); }
+    .chat-sidebar { min-height: 0; border-right: 1px solid var(--line); background: #f8fafc; padding: 14px; overflow: auto; }
+    .chat-sidebar h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 4px 0 16px; }
+    .chat-list { display: grid; gap: 5px; max-height: none; overflow-y: auto; }
+    .chat-list button { width: 100%; text-align: left; border: 0; background: transparent; padding: 11px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chat-list button:hover, .chat-list button.active { background: var(--accent-soft); color: #1252b6; }
+    .chat-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+    .chat-header { flex: 0 0 auto; display: flex; align-items: center; gap: 14px; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+    .chat-header h2 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chat-header small { color: var(--muted); }
+    .chat-log { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-behavior: smooth; padding: 22px clamp(16px, 4vw, 56px); background: #fff; }
+    .chat-main #chat-messages { flex: 1 1 0; min-height: 0; margin: 0; overflow-y: auto; overscroll-behavior: contain; }
+    .chat-main #chat-messages.empty { display: grid; place-items: center; padding: 24px; }
+    .chat-message { max-width: min(900px, 100%); margin: 0 auto 16px; padding: 13px 16px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.58; }
+    .chat-message.user { margin-right: 0; background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
+    .chat-message.assistant { margin-left: 0; background: #eef2f6; border-bottom-left-radius: 4px; }
+    .chat-message strong { display: block; margin-bottom: 5px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; opacity: .7; }
+    .chat-compose { flex: 0 0 auto; padding: 12px clamp(14px, 4vw, 48px) 10px; border-top: 1px solid var(--line); background: #fff; }
+    .chat-compose .credentials { align-items: flex-end; }
+    .chat-compose input { min-height: 48px; }
+    .chat-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .danger { color: var(--error); }
+    .chat-settings { display: flex; align-items: center; gap: 9px; }
+    .chat-settings select { width: auto; max-width: 240px; padding: 9px 11px; border-radius: 8px; }
+    .tool-card { max-width: min(760px, 88%); margin: 12px auto; border: 1px solid var(--line); border-radius: 10px; background: #f8fafc; overflow: hidden; }
+    .tool-card summary { padding: 10px 14px; color: #4a5968; font-size: 13px; cursor: pointer; }
+    .tool-card pre { max-height: 260px; overflow: auto; padding: 14px; margin: 0; border-top: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, monospace; }
+    .chat-footnote { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
+    .chat-compose .chat-actions { margin-top: 6px; }
+    #chat-status { margin: 4px 0 0; min-height: 0; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
     .integration-tabs { display: flex; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
     .integration-tabs [aria-selected="true"] { background: #e5efec; color: #11614f; border-color: #9ec7ba; }
     .integration { margin-top: 32px; padding-top: 24px; border-top: 1px solid var(--line); }
@@ -87,18 +148,29 @@
     td time { font-size: 13px; white-space: nowrap; }
     [hidden] { display: none !important; }
     @media (max-width: 760px) {
-      .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-      .sidebar { padding: 18px 16px 0; border-right: 0; border-bottom: 1px solid var(--line); }
-      .brand { padding: 0 0 18px; }
-      nav { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 12px; }
-      nav a { padding: 10px 12px; }
-      .topbar { min-height: 64px; padding: 12px 16px; }
-      main { padding: 28px 16px; }
+      .topbar { min-height: 54px; padding: 8px 12px; gap: 6px; flex-wrap: wrap; }
+      .top-nav { order: 4; width: 100%; overflow-x: auto; }
+      .component-live { margin-left: auto; }
+      main { padding: 18px 12px; }
+      main[data-page="chat"] { padding: 8px; }
       h1 { font-size: 24px; }
       .metrics { gap: 16px; }
       .metrics dd { font-size: 24px; }
       #last-sync { font-size: 16px; }
       .setup-fields { grid-template-columns: minmax(0, 1fr); }
+      .chat-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); min-height: 0; border-radius: 10px; }
+      .chat-sidebar { display: flex; align-items: center; gap: 10px; max-height: 92px; padding: 8px; border-right: 0; border-bottom: 1px solid var(--line); overflow: hidden; }
+      .chat-sidebar h2 { display: none; }
+      .chat-sidebar #new-chat { width: auto !important; flex: 0 0 auto; min-height: 36px; padding: 6px 10px; font-size: 13px; }
+      .chat-list { display: flex; gap: 4px; min-width: 0; overflow-x: auto; }
+      .chat-list button { width: auto; max-width: 190px; flex: 0 0 auto; padding: 8px; font-size: 12px; }
+      .chat-header { align-items: flex-start; flex-wrap: wrap; padding: 10px 12px; }
+      .chat-header h2 { font-size: 16px; }
+      .chat-header small { font-size: 11px; }
+      .chat-log { padding: 14px 10px; }
+      .chat-compose { padding: 9px 10px 7px; }
+      .chat-settings { width: 100%; flex-wrap: wrap; }
+      .chat-settings select { flex: 1; max-width: none; }
       td, th { padding-left: 8px; padding-right: 8px; }
     }
   </style>
@@ -106,42 +178,36 @@
 <body>
   <div class="shell">
     <aside class="sidebar">
-      <a class="brand" href="#/overview">
-        <div class="mark" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
-        <strong>LLM Motherboard</strong>
-      </a>
-      <nav aria-label="Dashboard pages">
-        <a href="#/overview" data-page="overview" aria-current="page"><span class="nav-symbol" aria-hidden="true">&#9638;</span>Overview</a>
-        <a href="#/components" data-page="components"><span class="nav-symbol" aria-hidden="true">&#8862;</span>Components</a>
-        <a href="#/integrations" data-page="integrations"><span class="nav-symbol" aria-hidden="true">&#9881;</span>Integrations</a>
-      </nav>
+      <a class="brand" href="#/chat">LLM Motherboard</a>
     </aside>
     <div class="workspace">
-      <header class="topbar"><strong>Motherboard dashboard</strong><button id="signout" type="button" hidden>Sign out</button></header>
+      <header class="topbar">
+        <a class="brand top-brand" href="#/chat"><div class="mark" aria-hidden="true"><span></span><span></span><span></span><span></span></div><strong>Motherboard</strong></a>
+        <nav class="top-nav" aria-label="Dashboard pages">
+          <a href="#/chat" data-page="chat">Chat</a>
+          <a href="#/components" data-page="components">Components</a>
+          <a href="#/integrations" data-page="integrations">Integrations</a>
+        </nav>
+        <span class="component-live" title="Connected components"><span class="live-dot" aria-hidden="true"></span><span id="header-component-count">0 components</span></span>
+        <button id="signout" type="button" hidden>Sign out</button>
+      </header>
       <main>
         <div class="heading">
-          <h1 id="page-title">Overview</h1><span id="count" hidden>0 connected</span>
+          <h1 id="page-title">Chat</h1><span id="count" hidden>0 connected</span>
           <button id="refresh" type="button" hidden>Refresh</button>
         </div>
         <form id="login">
+          <div class="login-brand"><div class="mark" aria-hidden="true"><span></span><span></span><span></span><span></span></div><strong>LLM Motherboard</strong></div>
+          <div class="login-copy"><h1>Connect to your models</h1><p>Enter your client API key to open your private workspace and conversations.</p></div>
           <label for="key">Client API key</label>
           <div class="credentials">
-            <input id="key" type="password" required autocomplete="off" spellcheck="false">
-            <button class="primary" id="signin" type="submit">Sign in</button>
+            <div class="login-key"><input id="key" type="password" required autocomplete="off" spellcheck="false" placeholder="Paste your API key"><button id="reveal-login-key" type="button" aria-label="Show API key">Show</button></div>
+            <button class="primary" id="signin" type="submit">Connect</button>
           </div>
+          <p id="login-help">Your key is used only to authenticate requests to this motherboard.</p>
         </form>
-        <p id="message" role="status" aria-live="polite">Not signed in.</p>
+        <p id="message" role="status" aria-live="polite" hidden></p>
         <div id="content" hidden>
-          <section id="overview-page" aria-label="Motherboard overview">
-            <dl class="metrics">
-              <div><dt>Connected projects</dt><dd id="project-total">0</dd></div>
-              <div><dt>Read-only projects</dt><dd id="readonly-total">0</dd></div>
-              <div><dt>Last refreshed</dt><dd><time id="last-sync">-</time></dd></div>
-            </dl>
-            <div class="section-heading"><h2>Connected projects</h2><a href="#/components">View components</a></div>
-            <ul id="project-list"></ul>
-            <div id="overview-empty" class="empty" hidden>No components connected.</div>
-          </section>
           <section id="components-page" aria-label="Connected components" hidden>
             <div class="install">
               <div class="setup-fields">
@@ -163,6 +229,28 @@
               </table>
             </div>
             <div id="empty" class="empty" hidden>No components connected.</div>
+          </section>
+          <section id="chat-page" aria-label="Agent chat" hidden>
+            <div class="chat-shell">
+              <aside class="chat-sidebar">
+                <button id="new-chat" class="primary" type="button" style="width:100%">+ New conversation</button>
+                <h2>Conversations</h2>
+                <div id="chat-list" class="chat-list"><p class="feedback">No conversations yet.</p></div>
+              </aside>
+              <div class="chat-main">
+                <header class="chat-header"><div><h2 id="chat-heading">Start a conversation</h2><small id="chat-meta">Choose a model to start · all connected workspaces are available</small></div><div class="chat-settings"><select id="chat-model" aria-label="Model"><option value="">Select a model</option></select></div></header>
+                <div id="chat-messages" class="empty">Your conversation will appear here.</div>
+                <div class="chat-compose">
+                  <form id="chat-form" hidden>
+                    <label class="sr-only" for="chat-input">Message</label>
+                    <div class="credentials"><input id="chat-input" required autocomplete="off" placeholder="Message the motherboard…"><button class="primary" type="submit">Send</button></div>
+                  </form>
+                  <div class="chat-actions"><button id="save-chat" type="button" disabled>Rename</button><button id="clear-chat" type="button" disabled>Clear</button><button id="delete-chat" class="danger" type="button" disabled>Delete</button></div>
+                  <p class="chat-footnote">The assistant can inspect any connected readable workspace as needed. Access is read-only; it cannot execute commands or change files.</p>
+                  <p id="chat-status" class="feedback" role="status" aria-live="polite"></p>
+                </div>
+              </div>
+            </div>
           </section>
           <section id="setup-page" aria-label="Integrations" hidden>
             <p id="setup-status" class="feedback" role="status" aria-live="polite"></p>
@@ -187,11 +275,11 @@
     const message = document.querySelector('#message');
     const content = document.querySelector('#content');
     const rows = document.querySelector('#rows');
-    const projectList = document.querySelector('#project-list');
     const count = document.querySelector('#count');
     const signout = document.querySelector('#signout');
     const refresh = document.querySelector('#refresh');
     const signin = document.querySelector('#signin');
+    const revealLoginKey = document.querySelector('#reveal-login-key');
     const installCommand = document.querySelector('#install-command');
     const revealKey = document.querySelector('#reveal-key');
     const copyStatus = document.querySelector('#copy-status');
@@ -199,9 +287,14 @@
     const vscodeStatus = document.querySelector('#vscode-status');
     const connectVSCodeButton = document.querySelector('#connect-vscode');
     const componentName = document.querySelector('#component-name');
+    const chatList = document.querySelector('#chat-list');
+    const chatHeading = document.querySelector('#chat-heading');
+    const chatMeta = document.querySelector('#chat-meta');
+    const chatModel = document.querySelector('#chat-model');
+    const chatStatus = document.querySelector('#chat-status');
     const pages = {
-      overview: { title: 'Overview', element: document.querySelector('#overview-page') },
       components: { title: 'Components', element: document.querySelector('#components-page') },
+      chat: { title: 'Chat', element: document.querySelector('#chat-page') },
       integrations: { title: 'Integrations', element: document.querySelector('#setup-page') },
     };
     let apiKey = '';
@@ -211,12 +304,17 @@
     let catalogLoading = false;
     let connectingVSCode = false;
     let apiAddress = '';
+    let conversations = [];
+    let activeConversation = '';
 
     function route() {
-      const name = location.hash.slice(2);
+      let name = location.hash.slice(2);
       if (name === 'setup') { location.replace('#/integrations'); return; }
+      if (name === 'history') { location.replace('#/chat'); return; }
+      if (name === 'overview') { location.replace('#/chat'); return; }
+      if (!name) { name = 'chat'; history.replaceState(null, '', '#/chat'); }
       if (!Object.hasOwn(pages, name)) {
-        location.replace('#/overview');
+        location.replace('#/chat');
         return;
       }
       for (const [pageName, page] of Object.entries(pages)) page.element.hidden = pageName !== name;
@@ -226,6 +324,7 @@
       }
       document.querySelector('#page-title').textContent = pages[name].title;
       document.title = `${pages[name].title} | LLM Motherboard`;
+      document.querySelector('main').dataset.page = name;
       count.hidden = content.hidden || name !== 'components';
       if (name !== 'components') {
         revealKey.checked = false;
@@ -236,6 +335,7 @@
     function status(text, error = false) {
       message.textContent = text;
       message.classList.toggle('error', error);
+      message.hidden = !text;
     }
 
     function shellQuote(value) {
@@ -322,6 +422,163 @@
         if (currentGeneration === generation) catalogLoaded = true;
         catalogLoading = false;
       }
+    }
+
+    async function loadHistory() {
+      if (!apiKey) return;
+      const response = await fetch('/history', {headers:{Authorization:`Bearer ${apiKey}`}, cache:'no-store'});
+      if (!response.ok) throw new Error(`History returned HTTP ${response.status}.`);
+      conversations = (await response.json()).conversations;
+      chatList.replaceChildren();
+      if (!conversations.length) { const empty = document.createElement('p'); empty.className = 'feedback'; empty.textContent = 'No conversations yet.'; chatList.append(empty); }
+      for (const conversation of conversations) {
+        const item = document.createElement('button'); item.type = 'button'; item.textContent = conversation.title; item.classList.toggle('active', conversation.id === activeConversation);
+        item.addEventListener('click', () => showConversation(conversation.id).catch(error => chatStatus.textContent = error.message)); chatList.append(item);
+      }
+      updateChatActions();
+    }
+
+    async function loadComponents() {
+      const response = await fetch('/components', {headers:{Authorization:`Bearer ${apiKey}`}, cache:'no-store'});
+      if (!response.ok) throw new Error(`Components returned HTTP ${response.status}.`);
+      const list = (await response.json()).components;
+      for (const component of list) {
+        // Components are discovered automatically for assistant tool access.
+      }
+      document.querySelector('#header-component-count').textContent = `${list.length} component${list.length === 1 ? '' : 's'}`;
+    }
+
+    function updateChatActions() {
+      const enabled = Boolean(apiKey && activeConversation);
+      for (const id of ['save-chat', 'clear-chat', 'delete-chat']) document.querySelector(`#${id}`).disabled = !enabled;
+      document.querySelector('#chat-form').hidden = !apiKey;
+    }
+
+    async function loadModels() {
+      if (!apiKey) return;
+      const selectedModel = chatModel.value;
+      const response = await fetch('/setup', {headers:{Authorization:`Bearer ${apiKey}`}, cache:'no-store'});
+      if (!response.ok) return;
+      const data = await response.json();
+      chatModel.replaceChildren(new Option('Select a model', ''));
+      for (const model of data.models) chatModel.append(new Option(model, model));
+      if (data.models.includes(selectedModel)) chatModel.value = selectedModel;
+    }
+
+    async function showConversation(id) {
+      activeConversation = id;
+      if (id) localStorage.setItem('llm-motherboard-active-conversation', id);
+      else localStorage.removeItem('llm-motherboard-active-conversation');
+      const panel = document.querySelector('#chat-messages');
+      if (!id) { panel.className = 'chat-log empty'; panel.textContent = 'Select a conversation or start a new one.'; chatHeading.textContent = 'Start a conversation'; chatMeta.textContent = 'Choose a model to start · all connected workspaces are available'; updateChatActions(); return; }
+      const response = await fetch(`/history/${encodeURIComponent(id)}`, {headers:{Authorization:`Bearer ${apiKey}`}, cache:'no-store'});
+      if (!response.ok) throw new Error(`Conversation returned HTTP ${response.status}.`);
+      const conversation = await response.json();
+      panel.className = 'chat-log'; panel.replaceChildren();
+      for (const item of conversation.messages) {
+        if (item.role === 'tool') {
+          const tool = document.createElement('details'); tool.className = 'tool-card';
+          let detail; try { detail = JSON.parse(item.content); } catch { detail = {name:'Workspace activity', result:item.content}; }
+          const label = detail.name === 'read_file' ? 'Read file' : detail.name === 'list_files' ? 'List files' : 'Workspace activity';
+          const running = detail.status === 'running';
+          const failed = detail.status === 'error';
+          const summary = document.createElement('summary'); summary.textContent = `${running ? '⏳ ' : failed ? '⚠ ' : '✓ '}${label} · ${detail.component || 'workspace'}:${detail.arguments?.path || ''}${running ? ' — in progress' : failed ? ' — failed' : ''}`;
+          const output = document.createElement('pre'); output.textContent = running ? 'Waiting for workspace response…' : (detail.result || 'Completed.');
+          tool.append(summary, output); panel.append(tool);
+          continue;
+        }
+        const messageItem = document.createElement('div'); messageItem.className = `chat-message ${item.role}`; const role = document.createElement('strong'); role.textContent = item.role; messageItem.append(role, document.createTextNode(item.content)); panel.append(messageItem);
+      }
+      chatHeading.textContent = conversation.title;
+      const activityCount = conversation.messages.filter(item => item.role === 'tool').length;
+      chatMeta.textContent = `${conversation.model || 'Model not selected'} · ${activityCount} workspace activity steps`;
+      chatModel.value = conversation.model || '';
+      updateChatActions();
+      panel.scrollTop = panel.scrollHeight;
+    }
+
+    async function newChat() {
+      if (!chatModel.value) { chatStatus.textContent = 'Choose a model before starting a conversation.'; chatModel.focus(); return; }
+      const response = await fetch('/history', {method:'POST', headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'}, body:JSON.stringify({title:'New chat', mode:'agent', model:chatModel.value, component:''})});
+      if (!response.ok) throw new Error(`Could not create conversation (HTTP ${response.status}).`);
+      const conversation = await response.json(); activeConversation = conversation.id; await loadHistory(); await showConversation(activeConversation);
+    }
+
+    async function sendChat(event) {
+      event.preventDefault();
+      const input = document.querySelector('#chat-input'); const content = input.value.trim(); if (!content) return;
+      if (!chatModel.value) { chatStatus.textContent = 'Choose a model to send a message.'; chatModel.focus(); return; }
+      input.disabled = true; chatStatus.textContent = 'Thinking…';
+      try {
+        if (!activeConversation) await newChat();
+        await saveChatSettings();
+        const response = await fetch(`/history/${encodeURIComponent(activeConversation)}/messages`, {method:'POST', headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'}, body:JSON.stringify({messages:[{role:'user', content}]} )});
+        if (!response.ok) throw new Error(`Could not save message (HTTP ${response.status}).`);
+        input.value = '';
+          await showConversation(activeConversation);
+          chatStatus.textContent = 'Thinking · connected workspaces available read-only…';
+          const conversationId = activeConversation;
+          let polling = false;
+          const timer = setInterval(async () => {
+            if (polling || activeConversation !== conversationId) return;
+            polling = true;
+            try {
+              const live = await fetch(`/history/${encodeURIComponent(conversationId)}`, {headers:{Authorization:`Bearer ${apiKey}`}, cache:'no-store'});
+              if (!live.ok) return;
+              const snapshot = await live.json();
+              if (activeConversation !== conversationId) return;
+              const steps = snapshot.messages.filter(item => item.role === 'tool');
+              if (steps.length) {
+                await showConversation(conversationId);
+                const running = steps.filter(item => JSON.parse(item.content).status === 'running').length;
+                chatStatus.textContent = running
+                  ? `Working · ${steps.length} workspace step${steps.length === 1 ? '' : 's'} · ${running} in progress…`
+                  : `Working · ${steps.length} workspace step${steps.length === 1 ? '' : 's'} complete…`;
+              } else chatStatus.textContent = 'Thinking…';
+            } catch { /* Keep the completion request active if a progress refresh fails. */ }
+            finally { polling = false; }
+          }, 900);
+          let completion;
+          try {
+            completion = await fetch(`/history/${encodeURIComponent(conversationId)}/chat`, {method:'POST', headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'}, body:JSON.stringify({})});
+          } finally {
+            clearInterval(timer);
+          }
+        if (!completion.ok) { const error = await completion.json().catch(() => ({})); throw new Error(error.error || `Gateway completion failed (HTTP ${completion.status}).`); }
+        await showConversation(activeConversation); await loadHistory(); chatStatus.textContent = 'Response complete.';
+      } catch (error) { chatStatus.textContent = error.message; await showConversation(activeConversation); }
+      finally { input.disabled = false; input.focus(); }
+    }
+
+    async function saveChatSettings() {
+      if (!activeConversation) return;
+      const response = await fetch(`/history/${encodeURIComponent(activeConversation)}`, {method:'PATCH', headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'}, body:JSON.stringify({title:chatHeading.textContent, mode:'agent', component:''})});
+      if (!response.ok) throw new Error(`Could not save conversation settings (HTTP ${response.status}).`);
+      const modelResponse = await fetch(`/history/${encodeURIComponent(activeConversation)}/model`, {method:'PUT', headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'}, body:JSON.stringify({model:chatModel.value})});
+      if (!modelResponse.ok) throw new Error(`Could not save model selection (HTTP ${modelResponse.status}).`);
+    }
+
+    async function updateConversation() {
+      const title = prompt('Conversation name', chatHeading.textContent);
+      if (!title?.trim()) return;
+      const current = conversations.find(item => item.id === activeConversation);
+      const response = await fetch(`/history/${encodeURIComponent(activeConversation)}`, {method:'PATCH', headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'}, body:JSON.stringify({title:title.trim(), mode:current?.mode || 'chat', component:current?.component || ''})});
+      if (!response.ok) throw new Error(`Could not save title (HTTP ${response.status}).`);
+      await loadHistory(); chatStatus.textContent = 'Conversation updated.';
+    }
+
+    async function clearConversation() {
+      if (!confirm('Clear all messages from this conversation?')) return;
+      const response = await fetch(`/history/${encodeURIComponent(activeConversation)}/clear`, {method:'POST', headers:{Authorization:`Bearer ${apiKey}`} });
+      if (!response.ok) throw new Error(`Could not clear conversation (HTTP ${response.status}).`);
+      await showConversation(activeConversation); chatStatus.textContent = 'Messages cleared.';
+    }
+
+    async function deleteConversation() {
+      if (!confirm('Delete this conversation permanently?')) return;
+      const response = await fetch(`/history/${encodeURIComponent(activeConversation)}`, {method:'DELETE', headers:{Authorization:`Bearer ${apiKey}`} });
+      if (!response.ok) throw new Error(`Could not delete conversation (HTTP ${response.status}).`);
+      activeConversation = ''; await loadHistory(); await showConversation(''); chatStatus.textContent = 'Conversation deleted.';
     }
 
     async function connectVSCode() {
@@ -413,32 +670,21 @@
       installCommand.value = '';
       copyStatus.textContent = '';
       setupStatus.textContent = vscodeStatus.textContent = '';
+      conversations = []; activeConversation = '';
+      chatList.replaceChildren(); chatHeading.textContent = 'Start a conversation'; chatMeta.textContent = 'Choose a model to start · all connected workspaces are available'; chatModel.replaceChildren(new Option('Select a model', '')); updateChatActions();
       apiAddress = '';
       catalogLoaded = false;
       updateSetupCommand();
       rows.replaceChildren();
-      projectList.replaceChildren();
-      document.querySelector('#project-total').textContent = '0';
-      document.querySelector('#readonly-total').textContent = '0';
-      document.querySelector('#last-sync').textContent = '-';
-      document.querySelector('#last-sync').removeAttribute('datetime');
       content.hidden = signout.hidden = refresh.hidden = count.hidden = true;
       login.hidden = false;
-      status('Not signed in.');
+      document.body.classList.remove('authenticated');
+      status('');
     }
 
     function render(components) {
       rows.replaceChildren();
-      projectList.replaceChildren();
       for (const component of components) {
-        const item = document.createElement('li');
-        const link = document.createElement('a');
-        link.href = '#/components';
-        link.textContent = component.name;
-        const root = document.createElement('small');
-        root.textContent = component.root;
-        item.append(link, root);
-        projectList.append(item);
         const row = document.createElement('tr');
         for (const field of ['name', 'root', 'allow', 'connected_at', 'last_seen']) {
           const cell = document.createElement('td');
@@ -466,17 +712,12 @@
         }
         rows.append(row);
       }
-      document.querySelector('#project-total').textContent = components.length;
-      document.querySelector('#readonly-total').textContent = components.filter(component => component.allow.length === 1 && component.allow[0] === 'read').length;
-      const now = new Date();
-      const lastSync = document.querySelector('#last-sync');
-      lastSync.dateTime = now.toISOString();
-      lastSync.textContent = now.toLocaleTimeString();
       count.textContent = `${components.length} connected`;
       document.querySelector('#empty').hidden = components.length !== 0;
-      document.querySelector('#overview-empty').hidden = components.length !== 0;
       content.hidden = signout.hidden = refresh.hidden = false;
       login.hidden = true;
+      document.body.classList.add('authenticated');
+      message.hidden = true;
       keyInput.value = '';
       updateInstallCommand();
       route();
@@ -504,8 +745,14 @@
         const data = await response.json();
         if (currentGeneration !== generation) return;
         render(data.components);
+        document.querySelector('#header-component-count').textContent = `${data.components.length} component${data.components.length === 1 ? '' : 's'}`;
         status(`Updated ${new Date().toLocaleTimeString()}`);
+        await loadHistory();
+        await loadComponents();
         if (!catalogLoaded) await loadSetup();
+        await loadModels();
+        const savedConversation = localStorage.getItem('llm-motherboard-active-conversation');
+        if (savedConversation && conversations.some(item => item.id === savedConversation)) await showConversation(savedConversation);
       } catch (error) {
         if (currentGeneration === generation) status(`Unable to refresh motherboard. ${error.message}`, true);
       } finally {
@@ -519,6 +766,13 @@
       apiKey = keyInput.value.trim();
       load();
     });
+    revealLoginKey.addEventListener('click', () => {
+      const visible = keyInput.type === 'text';
+      keyInput.type = visible ? 'password' : 'text';
+      revealLoginKey.textContent = visible ? 'Show' : 'Hide';
+      revealLoginKey.setAttribute('aria-label', visible ? 'Show API key' : 'Hide API key');
+      keyInput.focus();
+    });
     refresh.addEventListener('click', async () => { await load(); if (apiKey) await loadSetup(); });
     signout.addEventListener('click', signOut);
     revealKey.addEventListener('change', updateInstallCommand);
@@ -526,6 +780,12 @@
     componentName.addEventListener('input', updateInstallCommand);
     document.querySelector('#read-only').addEventListener('change', updateInstallCommand);
     connectVSCodeButton.addEventListener('click', connectVSCode);
+    document.querySelector('#new-chat').addEventListener('click', () => newChat().catch(error => document.querySelector('#chat-status').textContent = error.message));
+    chatModel.addEventListener('change', () => { if (activeConversation) saveChatSettings().catch(error => chatStatus.textContent = error.message); });
+    document.querySelector('#chat-form').addEventListener('submit', sendChat);
+    document.querySelector('#save-chat').addEventListener('click', () => updateConversation().catch(error => chatStatus.textContent = error.message));
+    document.querySelector('#clear-chat').addEventListener('click', () => clearConversation().catch(error => chatStatus.textContent = error.message));
+    document.querySelector('#delete-chat').addEventListener('click', () => deleteConversation().catch(error => chatStatus.textContent = error.message));
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         revealKey.checked = false;
@@ -535,7 +795,7 @@
     });
     addEventListener('hashchange', route);
     route();
-    setInterval(() => { if (!document.hidden) load(); }, 5000);
+    setInterval(() => { if (!document.hidden) load(); }, 15000);
   </script>
 </body>
 </html>

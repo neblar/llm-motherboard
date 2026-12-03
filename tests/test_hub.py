@@ -21,6 +21,7 @@ class FakeModelsServer(HTTPServer):
         super().__init__(("127.0.0.1", 0), FakeModelsHandler)
         self.model_ids = model_ids
         self.tool_calls = tool_calls
+        self.last_request: dict[str, Any] = {}
         self.__thread = threading.Thread(target=self.serve_forever, daemon=True)
 
     @property
@@ -47,6 +48,7 @@ class FakeModelsHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.last_request = request
         message: dict[str, Any] = {"role": "assistant", "content": "OK"}
         if request.get("tools") and self.server.tool_calls:
             message["tool_calls"] = [{"function": {"name": "read_file"}}]
@@ -84,6 +86,186 @@ class TestComponentHub:
         hub = self.__start_hub()
         try:
             assert self.__call(hub, "GET", "/setup")[0] == 502
+        finally:
+            hub.stop()
+
+    def test_chat_history_is_authenticated_and_persistent(self, tmp_path: Path) -> None:
+        history_path = tmp_path / "history.sqlite"
+        hub = self.__start_hub(history_path=history_path)
+        try:
+            assert self.__call(hub, "GET", "/history", key=None)[0] == 401
+            status, body = self.__call(
+                hub, "POST", "/history", b'{"title":"Agent work","mode":"agent"}'
+            )
+            assert status == 201
+            conversation = json.loads(body)
+            conversation_id = conversation["id"]
+            status, body = self.__call(
+                hub,
+                "POST",
+                f"/history/{conversation_id}/messages",
+                b'{"messages":[{"role":"user","content":"Hello"}]}',
+            )
+            assert status == 200
+            assert json.loads(body)["messages"][0]["content"] == "Hello"
+        finally:
+            hub.stop()
+        hub = self.__start_hub(history_path=history_path)
+        try:
+            assert json.loads(self.__call(hub, "GET", "/history")[1])["conversations"][0]["title"] == "Agent work"
+        finally:
+            hub.stop()
+
+    def test_chat_completion_and_conversation_management(self) -> None:
+        with FakeModelsServer(["test-model"]) as api:
+            hub = self.__start_hub(api.port)
+            try:
+                conversation = json.loads(
+                    self.__call(hub, "POST", "/history", b'{"title":"Agent"}')[1]
+                )
+                conversation_id = conversation["id"]
+                self.__call(
+                    hub,
+                    "POST",
+                    f"/history/{conversation_id}/messages",
+                    b'{"messages":[{"role":"user","content":"Hi"}]}',
+                )
+                status, body = self.__call(
+                    hub,
+                    "POST",
+                    f"/history/{conversation_id}/chat",
+                    b'{"model":"test-model"}',
+                )
+                assert status == 200
+                assert json.loads(body)["messages"][-1]["content"] == "OK"
+                assert api.last_request["messages"] == [{"role": "user", "content": "Hi"}]
+                status, body = self.__call(
+                    hub,
+                    "PATCH",
+                    f"/history/{conversation_id}",
+                    b'{"title":"Renamed"}',
+                )
+                assert status == 200
+                assert json.loads(body)["title"] == "Renamed"
+                assert self.__call(
+                    hub, "POST", f"/history/{conversation_id}/clear"
+                )[0] == 200
+                assert json.loads(
+                    self.__call(hub, "GET", f"/history/{conversation_id}")[1]
+                )["messages"] == []
+                assert self.__call(hub, "DELETE", f"/history/{conversation_id}")[0] == 204
+                assert self.__call(hub, "GET", f"/history/{conversation_id}")[0] == 404
+            finally:
+                hub.stop()
+
+    def test_conversation_model_and_agent_workspace_are_persisted(self) -> None:
+        hub = self.__start_hub()
+        try:
+            status, body = self.__call(
+                hub,
+                "POST",
+                "/history",
+                b'{"title":"Agent","mode":"agent","model":"model-x","component":"docs"}',
+            )
+            assert status == 201
+            conversation_id = json.loads(body)["id"]
+            result = json.loads(self.__call(hub, "GET", f"/history/{conversation_id}")[1])
+            assert (result["mode"], result["model"], result["component"]) == (
+                "agent",
+                "model-x",
+                "docs",
+            )
+            updated = self.__call(
+                hub,
+                "PUT",
+                f"/history/{conversation_id}/model",
+                b'{"model":"model-y"}',
+            )
+            assert json.loads(updated[1])["model"] == "model-y"
+        finally:
+            hub.stop()
+
+    def test_agent_tool_activity_is_visible_while_workspace_read_runs(self) -> None:
+        class FakeComponent:
+            allow = {"read"}
+
+            def submit(self, job: Any) -> Any:
+                class Result:
+                    output = b"hello from the workspace"
+
+                return Result()
+
+        with FakeModelsServer(["test-model"], tool_calls=False) as api:
+            hub = self.__start_hub(api.port)
+            try:
+                conversation = hub.history.create("Agent", "agent", "test-model", "docs")
+                hub.history.append(conversation["id"], [("user", "Read app.py")])
+                hub.registry.get = lambda _name: FakeComponent()  # type: ignore[method-assign]
+                gateway_messages: list[dict[str, Any]] = []
+                hub._ComponentHub__run_agent_tools(
+                    conversation["id"],
+                    [{"id": "call-1", "function": {"name": "read_file", "arguments": '{"component":"docs","path":"app.py"}'}}],
+                    gateway_messages,
+                )
+                messages = hub.history.get(conversation["id"])["messages"]
+                activity = json.loads(messages[-1]["content"])
+                assert activity["status"] == "complete"
+                assert activity["component"] == "docs"
+                assert activity["result"] == "hello from the workspace"
+                assert gateway_messages == [{"role": "tool", "tool_call_id": "call-1", "content": "hello from the workspace"}]
+            finally:
+                hub.stop()
+
+    def test_chat_tools_include_all_readable_components_without_selection(self) -> None:
+        hub = self.__start_hub()
+        try:
+            conversation = hub.history.create("Chat", "chat", "model-x")
+            hub.history.append(conversation["id"], [("user", "Find the config")])
+            hub.registry.list = lambda: [  # type: ignore[method-assign]
+                {"name": "frontend", "root": "/projects/web", "allow": ["read"]},
+                {"name": "backend", "root": "/projects/api", "allow": ["read", "write"]},
+                {"name": "secrets", "root": "/projects/keys", "allow": ["write"]},
+            ]
+            captured: dict[str, Any] = {}
+
+            def fake_api(_path: str, _key: str, payload: dict[str, Any]) -> dict[str, Any]:
+                captured.update(payload)
+                return {"choices": [{"message": {"role": "assistant", "content": "Done"}}]}
+
+            hub._ComponentHub__api = fake_api  # type: ignore[method-assign]
+            result = hub.complete_chat("client-key", conversation["id"])
+            assert result["messages"][-1]["content"] == "Done"
+            assert {item["function"]["name"] for item in captured["tools"]} == {
+                "list_files",
+                "read_file",
+            }
+            system = captured["messages"][0]["content"]
+            assert "frontend" in system and "backend" in system
+            assert "secrets" not in system
+            assert "component" in captured["tools"][0]["function"]["parameters"]["required"]
+        finally:
+            hub.stop()
+
+    def test_workspace_tools_reject_write_only_components(self) -> None:
+        class WriteOnlyComponent:
+            allow = {"write"}
+
+            def submit(self, _job: Any) -> Any:
+                pytest.fail("write-only components must never receive read jobs")
+
+        hub = self.__start_hub()
+        try:
+            conversation = hub.history.create("Chat", "chat", "model-x")
+            hub.registry.get = lambda _name: WriteOnlyComponent()  # type: ignore[method-assign]
+            with pytest.raises(Exception, match="does not allow read"):
+                hub._ComponentHub__run_agent_tools(
+                    conversation["id"],
+                    [{"id": "call-2", "function": {"name": "read_file", "arguments": '{"component":"secrets","path":"key.txt"}'}}],
+                    [],
+                )
+            activity = json.loads(hub.history.get(conversation["id"])["messages"][-1]["content"])
+            assert activity["status"] == "error"
+            assert activity["component"] == "secrets"
         finally:
             hub.stop()
 
@@ -186,8 +368,19 @@ class TestComponentHub:
         try:
             status, page = self.__call(hub, "GET", "/", key=None)
             assert status == 200
-            assert b'<h1 id="page-title">Overview</h1>' in page
-            assert b'href="#/overview"' in page
+            assert b'<h1 id="page-title">Chat</h1>' in page
+            assert b'id="chat-model"' in page
+            assert b'id="chat-component"' not in page
+            assert b'data-mode="agent"' not in page
+            assert b'all connected workspaces are available' in page
+            assert b'can inspect any connected readable workspace as needed' in page
+            assert b'id="header-component-count"' in page
+            assert b'.workspace { min-width: 0; min-height: 100dvh; display: flex; flex-direction: column; }' in page
+            assert b'main[data-page="chat"] > #content { display: flex; flex: 1 1 0; min-height: 0; }' in page
+            assert b'.chat-main #chat-messages { flex: 1 1 0; min-height: 0; margin: 0; overflow-y: auto;' in page
+            assert b'Connect to your models' in page
+            assert b'id="reveal-login-key"' in page
+            assert b'Overview</a>' not in page
             assert b'href="#/components"' in page
             assert b'href="#/integrations"' in page
             assert b'id="connect-vscode"' in page
@@ -332,11 +525,34 @@ class TestComponentHub:
             assert agent.wait(timeout=30) != 0
             hub.stop()
 
+    def test_agent_inventory_reads_bounded_file_list(self, tmp_path: Path) -> None:
+        (tmp_path / "app.py").write_text("print('hello')\n")
+        hub = self.__start_hub()
+        agent = self.__plug_in(hub, tmp_path, ["--name", "docs", "--read-only"])
+        try:
+            self.__wait_for_component(hub, "docs")
+            status, body = self.__call(hub, "GET", "/components/docs/inventory")
+            assert status == 200
+            result = json.loads(body)
+            assert result["count"] == 1
+            assert "app.py" in result["files"][0]
+            denied, _ = self.__call(hub, "GET", "/components/docs/inventory?path=../")
+            assert denied == 400
+            exec_denied, _ = self.__call(
+                hub, "POST", "/components/docs/exec", b'{"command":"true"}'
+            )
+            assert exec_denied == 403
+        finally:
+            agent.terminate()
+            assert agent.wait(timeout=30) != 0
+            hub.stop()
+
     @staticmethod
-    def __start_hub(api_port: int = 1) -> ComponentHub:
+    def __start_hub(api_port: int = 1, history_path: Path | None = None) -> ComponentHub:
         config_text = (
             f"server:\n  port: {api_port}\n"
             'access:\n  api-keys:\n    - "client-key"\ncomponents:\n  port: 0\n'
+            + (f'history:\n  path: "{history_path}"\n' if history_path else '')
         )
         hub = ComponentHub.from_config(config_text)
         assert hub is not None

@@ -50,7 +50,7 @@ class Component:
         }
 
     def submit(self, job: Job) -> Job:
-        if job.kind not in self.allow:
+        if job.kind not in self.allow and not (job.kind == "list" and "read" in self.allow):
             raise ComponentError(
                 403, f"component {self.name} does not allow {job.kind}"
             )
