@@ -88,15 +88,17 @@ class TestComponentHub:
             hub.stop()
 
     def test_vscode_pair_is_authenticated_single_use_and_secret_safe(self) -> None:
-        with FakeModelsServer(["economy-model", "balanced-model", "quality-model"]) as api:
+        with FakeModelsServer(
+            ["economy-model", "balanced-model", "quality-model"]
+        ) as api:
             hub = self.__start_hub(api.port)
             try:
                 request = json.dumps(
                     {"address": f"http://127.0.0.1:{api.port}/v1"}
                 ).encode()
-                assert self.__call(hub, "POST", "/setup/pair", request, key=None)[
-                    0
-                ] == 401
+                assert (
+                    self.__call(hub, "POST", "/setup/pair", request, key=None)[0] == 401
+                )
                 status, body = self.__call(hub, "POST", "/setup/pair", request)
                 assert status == 201
                 pairing = json.loads(body)
@@ -138,9 +140,10 @@ class TestComponentHub:
                 complete = json.dumps(
                     {"code": pairing["code"], "status": "connected"}
                 ).encode()
-                assert self.__call(
-                    hub, "POST", "/setup/pair/status", complete
-                ) == (200, b'{"status": "connected"}')
+                assert self.__call(hub, "POST", "/setup/pair/status", complete) == (
+                    200,
+                    b'{"status": "connected"}',
+                )
                 assert json.loads(
                     self.__call(
                         hub,
@@ -149,25 +152,24 @@ class TestComponentHub:
                     )[1]
                 ) == {"status": "connected"}
                 assert (
-                    self.__call(hub, "POST", "/setup/pair/redeem", redeem, key=None)[
-                        0
-                    ]
+                    self.__call(hub, "POST", "/setup/pair/redeem", redeem, key=None)[0]
                     == 410
                 )
 
                 status, body = self.__call(hub, "POST", "/setup/pair", request)
                 assert status == 201
                 failed_code = json.loads(body)["code"]
-                assert self.__call(
-                    hub,
-                    "POST",
-                    "/setup/pair/redeem",
-                    json.dumps({"code": failed_code}).encode(),
-                    key=None,
-                )[0] == 200
-                failed = json.dumps(
-                    {"code": failed_code, "status": "failed"}
-                ).encode()
+                assert (
+                    self.__call(
+                        hub,
+                        "POST",
+                        "/setup/pair/redeem",
+                        json.dumps({"code": failed_code}).encode(),
+                        key=None,
+                    )[0]
+                    == 200
+                )
+                failed = json.dumps({"code": failed_code, "status": "failed"}).encode()
                 assert self.__call(hub, "POST", "/setup/pair/status", failed)[0] == 200
                 assert json.loads(
                     self.__call(
@@ -218,7 +220,9 @@ class TestComponentHub:
             assert b"buildInstallCommand(apiKey)" in page
             assert b"client-key" not in page
             assert self.__call(hub, "GET", "/index.html", key=None) == (200, page)
-            status, extension = self.__call(hub, "GET", "/vscode-provider.vsix", key=None)
+            status, extension = self.__call(
+                hub, "GET", "/vscode-provider.vsix", key=None
+            )
             assert status == 200
             assert extension.startswith(b"PK\x03\x04")
             with zipfile.ZipFile(io.BytesIO(extension)) as package:
@@ -242,7 +246,9 @@ class TestComponentHub:
             assert "this.refreshingModelInformation" not in extension_source
             assert "Could not load LLM Motherboard model catalog" in extension_source
             assert "modelInformationSignature" in extension_source
-            assert "if (signature !== this.modelInformationSignature)" in extension_source
+            assert (
+                "if (signature !== this.modelInformationSignature)" in extension_source
+            )
             assert "const directModels = availableModels.map" in extension_source
             assert "this.modelInformationChanged.fire()" in extension_source
             assert self.__call(hub, "GET", "/components", key=None)[0] == 401
