@@ -1,4 +1,5 @@
 import json
+import os
 import secrets
 import shlex
 import threading
@@ -24,6 +25,8 @@ class ComponentHub:
     __DEFAULT_TIMEOUT_SECONDS = 120.0
     __MAX_TIMEOUT_SECONDS = 3600.0
     __PAIRING_SECONDS = 120
+    __APPROVAL_SECONDS = 600.0
+    __AUTO_APPROVED_COMMANDS = {"date", "pwd"}
 
     def __init__(
         self,
@@ -38,6 +41,8 @@ class ComponentHub:
         self.history = ChatHistory(history_path)
         self.__pairings: dict[str, dict[str, Any]] = {}
         self.__pairing_lock = threading.Lock()
+        self.__pending_approvals: dict[str, dict[str, Any]] = {}
+        self.__approval_lock = threading.Lock()
         self.registry = ComponentRegistry(self.__STALE_AFTER_SECONDS)
         templates = resources.files("llm_motherboard").joinpath("templates")
         self.__templates = {
@@ -47,9 +52,7 @@ class ComponentHub:
         self.__server: ComponentHubServer | None = None
 
     @classmethod
-    def from_config(
-        cls, config_text: str
-    ) -> "ComponentHub | None":
+    def from_config(cls, config_text: str) -> "ComponentHub | None":
         config = yaml.safe_load(config_text) or {}
         section = config.get(cls.__SECTION)
         if not section:
@@ -89,6 +92,58 @@ class ComponentHub:
     def is_authorized(self, api_key: str) -> bool:
         return api_key in self.__api_keys
 
+    def decide_tool_approval(
+        self, conversation_id: str, approval_id: str, approved: bool
+    ) -> None:
+        with self.__approval_lock:
+            approval = self.__pending_approvals.get(approval_id)
+            if approval is None or approval["conversation_id"] != conversation_id:
+                raise ComponentError(404, "pending tool approval not found")
+            if approval["decision"] is not None:
+                raise ComponentError(409, "tool approval already decided")
+            approval["decision"] = approved
+            approval["event"].set()
+
+    def __request_tool_approval(
+        self, conversation_id: str, component: str, command: str
+    ) -> str:
+        approval_id = secrets.token_urlsafe(24)
+        approval = {
+            "conversation_id": conversation_id,
+            "component": component,
+            "command": command,
+            "decision": None,
+            "event": threading.Event(),
+        }
+        with self.__approval_lock:
+            self.__pending_approvals[approval_id] = approval
+        self.history.append_tool_activity(
+            conversation_id,
+            json.dumps(
+                {
+                    "name": "component_exec",
+                    "component": component,
+                    "arguments": {"command": command, "approval_id": approval_id},
+                    "status": "approval_pending",
+                    "result": "",
+                }
+            ),
+        )
+        return approval_id
+
+    def __wait_tool_approval(self, approval_id: str) -> bool:
+        with self.__approval_lock:
+            approval = self.__pending_approvals.get(approval_id)
+        if approval is None:
+            raise ComponentError(404, "pending tool approval not found")
+        if not approval["event"].wait(self.__APPROVAL_SECONDS):
+            with self.__approval_lock:
+                self.__pending_approvals.pop(approval_id, None)
+            raise ComponentError(408, "command approval expired")
+        with self.__approval_lock:
+            self.__pending_approvals.pop(approval_id, None)
+        return approval["decision"] is True
+
     def dashboard(self) -> str:
         return self.__templates["dashboard.html"]
 
@@ -116,7 +171,11 @@ class ComponentHub:
         }
 
     def complete_chat(
-        self, api_key: str, conversation_id: str, model: str | None = None
+        self,
+        api_key: str,
+        conversation_id: str,
+        model: str | None = None,
+        auto_approve_commands: bool = False,
     ) -> dict[str, Any]:
         try:
             conversation = self.history.get(conversation_id)
@@ -125,8 +184,15 @@ class ComponentHub:
         model = model if model is not None else conversation["model"]
         if not model.strip():
             raise ComponentError(400, "model is required")
+        live_id = self.history.append_live_status(
+            conversation_id,
+            json.dumps({"status": "thinking", "model": model}),
+        )
+
         gateway_messages: list[dict[str, Any]] = []
         for item in conversation["messages"]:
+            if item["role"] in {"status", "live"}:
+                continue
             if item["role"] == "tool":
                 try:
                     detail = json.loads(item["content"])
@@ -136,7 +202,7 @@ class ComponentHub:
                     {
                         "role": "user",
                         "content": (
-                            "Workspace tool result (read-only):\n"
+                            "Component tool result:\n"
                             + str(detail.get("result", ""))[:20000]
                         ),
                     }
@@ -145,56 +211,194 @@ class ComponentHub:
                 gateway_messages.append(
                     {"role": item["role"], "content": item["content"]}
                 )
-        components = self.registry.list()
-        readable_components = [item for item in components if "read" in item.get("allow", [])]
-        tools = self.__agent_tools() if readable_components else []
+        tools, tool_instructions = self.__chat_tool_context(
+            self.registry.list(), auto_approve_commands
+        )
         if tools:
             gateway_messages.insert(
                 0,
                 {
                     "role": "system",
                     "content": (
-                        "You can inspect connected workspaces when useful. The available "
-                        "component names and roots are: "
-                        + json.dumps([{"name": item["name"], "root": item["root"]} for item in readable_components])
-                        + ". Use list_files and read_file with the component name to inspect "
-                        "any connected workspace. Access is read-only: never claim to execute "
-                        "commands or change files. If no component is specified, choose the "
-                        "most relevant one based on the user's request."
+                        "Use connected component tools when useful. "
+                        + tool_instructions
+                        + " If no component is specified, choose the most relevant one "
+                        "based on the user's request. Do not claim capabilities beyond "
+                        "the tools available in this chat."
                     ),
                 },
             )
-        for _ in range(5):
-            payload: dict[str, Any] = {
-                "model": model,
-                "messages": gateway_messages,
-                "stream": False,
-            }
-            if tools:
-                payload["tools"] = tools
-                payload["tool_choice"] = "auto"
-            response = self.__api("chat/completions", api_key, payload)
-            message = self.__completion_message(response)
-            calls = message.get("tool_calls")
-            if not calls:
-                content = message.get("content")
-                if not isinstance(content, str):
-                    raise ComponentError(502, "gateway returned an invalid chat completion")
-                self.history.append(conversation_id, [("assistant", content)])
-                return self.history.get(conversation_id)
-            gateway_messages.append(message)
-            self.__run_agent_tools(conversation_id, calls, gateway_messages)
-        raise ComponentError(502, "assistant exceeded the maximum tool-call rounds")
+        try:
+            for round_index in range(5):
+                self.history.append_status(
+                    conversation_id,
+                    json.dumps(
+                        {
+                            "status": "model_round",
+                            "model": model,
+                            "round": round_index + 1,
+                        }
+                    ),
+                )
+                payload: dict[str, Any] = {
+                    "model": model,
+                    "messages": gateway_messages,
+                    "stream": False,
+                }
+                if tools:
+                    payload["tools"] = tools
+                    payload["tool_choice"] = "auto"
+                message = self.__stream_completion(
+                    api_key,
+                    payload,
+                    lambda content: self.history.update_live_status(
+                        conversation_id,
+                        live_id,
+                        json.dumps(
+                            {
+                                "status": "streaming",
+                                "model": model,
+                                "content": content[-12000:],
+                            }
+                        ),
+                    ),
+                )
+                calls = message.get("tool_calls")
+                if not calls:
+                    content = message.get("content")
+                    if not isinstance(content, str):
+                        raise ComponentError(
+                            502, "gateway returned an invalid chat completion"
+                        )
+                    self.history.append_status(
+                        conversation_id,
+                        json.dumps({"status": "complete", "model": model}),
+                    )
+                    self.history.delete_live_status(conversation_id, live_id)
+                    self.history.append(
+                        conversation_id, [("assistant", content)], model=model
+                    )
+                    return self.history.get(conversation_id)
+                gateway_messages.append(message)
+                tool_details = [
+                    {
+                        "name": call.get("function", {}).get("name", "workspace tool"),
+                        "arguments": call.get("function", {}).get("arguments", "{}"),
+                    }
+                    for call in calls
+                    if isinstance(call, dict)
+                ]
+                self.history.append_status(
+                    conversation_id,
+                    json.dumps(
+                        {
+                            "status": "tool_calls",
+                            "model": model,
+                            "round": round_index + 1,
+                            "tools": tool_details,
+                            "detail": message.get("content") or "",
+                        }
+                    ),
+                )
+                self.__run_agent_tools(
+                    conversation_id,
+                    calls,
+                    gateway_messages,
+                    auto_approve_commands,
+                )
+            raise ComponentError(
+                502, "assistant exceeded the maximum tool-call rounds"
+            )
+        except ComponentError as error:
+            self.history.delete_live_status(conversation_id, live_id)
+            self.history.append_status(
+                conversation_id,
+                json.dumps(
+                    {"status": "error", "model": model, "message": str(error)}
+                ),
+            )
+            raise
+        except Exception:
+            self.history.delete_live_status(conversation_id, live_id)
+            self.history.append_status(
+                conversation_id,
+                json.dumps(
+                    {
+                        "status": "error",
+                        "model": model,
+                        "message": "unexpected completion error",
+                    }
+                ),
+            )
+            raise
+
+    @classmethod
+    def __chat_tool_context(
+        cls,
+        components: list[dict[str, Any]],
+        auto_approve_commands: bool = False,
+    ) -> tuple[list[dict[str, Any]], str]:
+        readable = [item for item in components if "read" in item.get("allow", [])]
+        executable = [item for item in components if "exec" in item.get("allow", [])]
+        instructions: list[str] = []
+        if readable:
+            instructions.append(
+                "Readable components: "
+                + json.dumps(
+                    [{"name": item["name"], "root": item["root"]} for item in readable]
+                )
+                + ". Use list_files and read_file to inspect files."
+            )
+        if executable:
+            instructions.append(
+                "Components with exec permission: "
+                + json.dumps(
+                    [
+                        {"name": item["name"], "root": item["root"]}
+                        for item in executable
+                    ]
+                )
+                + ". You may request a shell command with component_exec. The user must "
+                "approve the exact command before execution; do not claim it ran until "
+                "an approved result is returned."
+            )
+            instructions.append(
+                "Auto-approval is "
+                + ("enabled" if auto_approve_commands else "disabled")
+                + ". "
+                + (
+                    "Only exact date and pwd diagnostics may run without asking for "
+                    "confirmation. "
+                    if auto_approve_commands
+                    else "Wait for explicit user approval before executing each command. "
+                )
+                + "All other commands require explicit approval. Never claim a command "
+                "ran unless the component result confirms it."
+            )
+        tools = cls.__agent_tools(bool(readable), bool(executable))
+        return tools, " ".join(instructions)
 
     @staticmethod
-    def __agent_tools() -> list[dict[str, Any]]:
-        return [
+    def __agent_tools(
+        include_read_tools: bool = True, include_exec_tool: bool = False
+    ) -> list[dict[str, Any]]:
+        tools = [
             {
                 "type": "function",
                 "function": {
                     "name": "list_files",
                     "description": "List files under a relative directory in any connected readable component.",
-                    "parameters": {"type": "object", "properties": {"component": {"type": "string", "description": "Connected component name"}, "path": {"type": "string"}}, "required": ["component", "path"]},
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "component": {
+                                "type": "string",
+                                "description": "Connected component name",
+                            },
+                            "path": {"type": "string"},
+                        },
+                        "required": ["component", "path"],
+                    },
                 },
             },
             {
@@ -202,15 +406,60 @@ class ComponentHub:
                 "function": {
                     "name": "read_file",
                     "description": "Read a file from any connected readable component using its relative path.",
-                    "parameters": {"type": "object", "properties": {"component": {"type": "string", "description": "Connected component name"}, "path": {"type": "string"}}, "required": ["component", "path"]},
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "component": {
+                                "type": "string",
+                                "description": "Connected component name",
+                            },
+                            "path": {"type": "string"},
+                        },
+                        "required": ["component", "path"],
+                    },
                 },
             },
         ]
+        if not include_read_tools:
+            tools = []
+        if include_exec_tool:
+            tools.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "component_exec",
+                        "description": (
+                            "Request a shell command on a connected component that "
+                            "allows exec. Execution waits for explicit user approval "
+                            "of the exact command."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "component": {
+                                    "type": "string",
+                                    "description": "Connected component name",
+                                },
+                                "command": {
+                                    "type": "string",
+                                    "description": "Exact command to request approval for",
+                                },
+                            },
+                            "required": ["component", "command"],
+                        },
+                    },
+                }
+            )
+        return tools
 
     @staticmethod
     def __completion_message(response: dict[str, Any]) -> dict[str, Any]:
         choices = response.get("choices")
-        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        if (
+            not isinstance(choices, list)
+            or not choices
+            or not isinstance(choices[0], dict)
+        ):
             raise ComponentError(502, "gateway returned no chat completion")
         message = choices[0].get("message")
         if not isinstance(message, dict):
@@ -222,6 +471,7 @@ class ComponentHub:
         conversation_id: str,
         calls: list[Any],
         gateway_messages: list[dict[str, Any]],
+        auto_approve_commands: bool = False,
     ) -> None:
         for call in calls:
             if not isinstance(call, dict):
@@ -233,50 +483,148 @@ class ComponentHub:
             try:
                 arguments = json.loads(function.get("arguments") or "{}")
             except json.JSONDecodeError as error:
-                raise ComponentError(502, "agent returned invalid tool arguments") from error
+                raise ComponentError(
+                    502, "agent returned invalid tool arguments"
+                ) from error
             path = arguments.get("path") if isinstance(arguments, dict) else None
-            component_name = arguments.get("component") if isinstance(arguments, dict) else None
-            if tool_name not in {"list_files", "read_file"}:
-                raise ComponentError(400, "agent requested an unsupported tool")
-            if not isinstance(component_name, str) or not component_name:
-                raise ComponentError(400, "agent must choose a connected component")
-            if (
-                not isinstance(path, str)
-                or not path
-                or len(path) > 1024
-                or path.startswith("/")
-                or ".." in path.split("/")
-                or any(ord(char) < 32 for char in path)
-            ):
-                raise ComponentError(400, "agent tool paths must remain inside the component")
-            activity = json.dumps(
-                {"tool_call_id": call.get("id", ""), "name": tool_name, "component": component_name, "arguments": arguments, "status": "running"}
+            component_name = (
+                arguments.get("component") if isinstance(arguments, dict) else None
             )
-            activity_id = self.history.append_tool_activity(conversation_id, activity)
+            activity = json.dumps(
+                {
+                    "tool_call_id": call.get("id", ""),
+                    "name": tool_name,
+                    "component": component_name,
+                    "arguments": arguments,
+                    "status": "running",
+                }
+            )
+            self.history.append_tool_activity(conversation_id, activity)
             try:
+                if tool_name not in {"list_files", "read_file", "component_exec"}:
+                    raise ComponentError(400, "agent requested an unsupported tool")
+                if not isinstance(component_name, str) or not component_name:
+                    raise ComponentError(400, "agent must choose a connected component")
                 component = self.registry.get(component_name)
-                if "read" not in component.allow:
-                    raise ComponentError(403, f"component {component_name} does not allow read")
-                if tool_name == "list_files":
-                    safe_path = "." if path == "." else f"./{path}"
-                    job = component.submit(Job("list", safe_path, b"", self.timeout(None)))
+                if tool_name == "component_exec":
+                    job, approval_id = self.__approved_exec_job(
+                        conversation_id,
+                        component_name,
+                        component,
+                        arguments,
+                        auto_approve_commands,
+                    )
+                    arguments["approval_id"] = approval_id
+                elif "read" not in component.allow:
+                    raise ComponentError(
+                        403, f"component {component_name} does not allow read"
+                    )
                 else:
-                    job = component.submit(Job("read", path, b"", self.timeout(None)))
+                    if (
+                        not isinstance(path, str)
+                        or not path
+                        or len(path) > 1024
+                        or any(ord(char) < 32 for char in path)
+                    ):
+                        raise ComponentError(
+                            400, "agent tool paths must remain inside the component"
+                        )
+                    root = os.path.normpath(component.root)
+                    candidate = os.path.normpath(
+                        path if os.path.isabs(path) else os.path.join(root, path)
+                    )
+                    if candidate != root and not candidate.startswith(root + os.sep):
+                        raise ComponentError(
+                            400, "agent tool paths must remain inside the component"
+                        )
+                    path = os.path.relpath(candidate, root) or "."
+                    arguments["path"] = path
+                    if tool_name == "list_files":
+                        safe_path = "." if path == "." else f"./{path}"
+                        job = component.submit(
+                            Job("list", safe_path, b"", self.timeout(None))
+                        )
+                    else:
+                        job = component.submit(
+                            Job("read", path, b"", self.timeout(None))
+                        )
                 result = job.output.decode("utf-8", "replace")[:20000]
+                job_status = getattr(job, "status", 0)
+                if job_status != 0:
+                    raise ComponentError(
+                        502,
+                        f"component {component_name} returned exit status "
+                        f"{job_status}: {result or 'no error details provided'}",
+                    )
                 tool_id = call.get("id", "")
                 tool_record = json.dumps(
-                    {"tool_call_id": call.get("id", ""), "name": tool_name, "component": component_name, "arguments": arguments, "status": "complete", "result": result}
+                    {
+                        "tool_call_id": call.get("id", ""),
+                        "name": tool_name,
+                        "component": component_name,
+                        "arguments": arguments,
+                        "status": "complete",
+                        "result": result,
+                    }
                 )
-                self.history.update_tool_activity(conversation_id, activity_id, tool_record)
+                self.history.append_tool_activity(conversation_id, tool_record)
             except ComponentError as error:
                 tool_record = json.dumps(
-                    {"tool_call_id": call.get("id", ""), "name": tool_name, "component": component_name, "arguments": arguments, "status": "error", "result": str(error)}
+                    {
+                        "tool_call_id": call.get("id", ""),
+                        "name": tool_name,
+                        "component": component_name,
+                        "arguments": arguments,
+                        "status": "error",
+                        "result": str(error),
+                    }
                 )
-                self.history.update_tool_activity(conversation_id, activity_id, tool_record)
-                raise
+                self.history.append_tool_activity(conversation_id, tool_record)
+                gateway_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.get("id", ""),
+                        "content": f"Workspace tool failed: {error}",
+                    }
+                )
+                continue
             gateway_messages.append(
                 {"role": "tool", "tool_call_id": tool_id, "content": result}
             )
+
+    def __approved_exec_job(
+        self,
+        conversation_id: str,
+        component_name: str,
+        component: Any,
+        arguments: dict[str, Any],
+        auto_approve_commands: bool,
+    ) -> tuple[Any, str]:
+        if "exec" not in component.allow:
+            raise ComponentError(403, f"component {component_name} does not allow exec")
+        command = arguments.get("command")
+        if (
+            not isinstance(command, str)
+            or not command.strip()
+            or len(command) > 4096
+            or any(ord(char) < 32 and char not in "\n\t" for char in command)
+        ):
+            raise ComponentError(
+                400, "command must be non-empty and at most 4096 characters"
+            )
+        if auto_approve_commands and command.strip() in self.__AUTO_APPROVED_COMMANDS:
+            approval_id = ""
+        else:
+            approval_id = self.__request_tool_approval(
+                conversation_id, component_name, command
+            )
+            if not self.__wait_tool_approval(approval_id):
+                raise ComponentError(403, "user denied command execution")
+        component = self.registry.get(component_name)
+        if "exec" not in component.allow:
+            raise ComponentError(403, f"component {component_name} does not allow exec")
+        job = component.submit(Job("exec", "", command.encode(), self.timeout(None)))
+        return job, approval_id
 
     def __api(
         self, path: str, api_key: str, payload: dict[str, Any] | None = None
@@ -305,6 +653,88 @@ class ComponentHub:
         if not isinstance(result, dict):
             raise ComponentError(502, "gateway API returned an invalid response")
         return result
+
+    def __stream_completion(
+        self,
+        api_key: str,
+        payload: dict[str, Any],
+        on_content: Any,
+    ) -> dict[str, Any]:
+        request_payload = {**payload, "stream": True}
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.__api_port}/v1/chat/completions",
+            data=json.dumps(request_payload).encode(),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream, application/json",
+            },
+        )
+        content = ""
+        message: dict[str, Any] = {"role": "assistant", "content": ""}
+        tool_calls: dict[int, dict[str, Any]] = {}
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                content_type = response.headers.get("Content-Type", "")
+                if "text/event-stream" not in content_type:
+                    result = json.load(response)
+                    if not isinstance(result, dict):
+                        raise ComponentError(
+                            502, "gateway returned an invalid response"
+                        )
+                    return self.__completion_message(result)
+                for raw_line in response:
+                    line = raw_line.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        event = json.loads(data)
+                    except json.JSONDecodeError as error:
+                        raise ComponentError(
+                            502, "gateway returned an invalid stream event"
+                        ) from error
+                    choices = event.get("choices") if isinstance(event, dict) else None
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    delta = choices[0].get("delta", {})
+                    if not isinstance(delta, dict):
+                        continue
+                    fragment = delta.get("content")
+                    if isinstance(fragment, str) and fragment:
+                        content += fragment
+                        message["content"] = content
+                        on_content(content)
+                    for call in delta.get("tool_calls", []):
+                        index = call.get("index", 0)
+                        accumulated = tool_calls.setdefault(
+                            index,
+                            {
+                                "id": "",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            },
+                        )
+                        if call.get("id"):
+                            accumulated["id"] += call["id"]
+                        function = call.get("function", {})
+                        accumulated["function"]["name"] += function.get("name", "")
+                        accumulated["function"]["arguments"] += function.get(
+                            "arguments", ""
+                        )
+        except urllib.error.HTTPError as error:
+            raise ComponentError(
+                502, f"gateway API returned HTTP {error.code}"
+            ) from error
+        except (OSError, ValueError) as error:
+            raise ComponentError(
+                502, "gateway API is unavailable or returned an invalid stream"
+            ) from error
+        if tool_calls:
+            message["tool_calls"] = [tool_calls[index] for index in sorted(tool_calls)]
+        return message
 
     def create_provider_pair(
         self, api_key: str, request: dict[str, Any]
@@ -348,7 +778,9 @@ class ComponentHub:
             pairing["status"] = "expired"
         return {"status": pairing["status"]}
 
-    def report_provider_pair(self, api_key: str, request: dict[str, Any]) -> dict[str, str]:
+    def report_provider_pair(
+        self, api_key: str, request: dict[str, Any]
+    ) -> dict[str, str]:
         code = request.get("code")
         status = request.get("status")
         if status not in ("connected", "failed"):
@@ -453,6 +885,16 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
     ) -> None:
         hub = self.server.hub
         match (method, parts):
+            case ("GET", ["favicon.svg"]):
+                self.__raw(
+                    200,
+                    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="2" y="2" width="12" height="12" rx="4.5" fill="#5da0ff"/><rect x="18" y="2" width="12" height="12" rx="4.5" fill="#5da0ff"/><rect x="2" y="18" width="12" height="12" rx="4.5" fill="#5da0ff"/><rect x="18" y="18" width="12" height="12" rx="4.5" fill="#f6c85f"/></svg>',
+                    {
+                        "Content-Type": "image/svg+xml; charset=utf-8",
+                        "Cache-Control": "public, max-age=86400",
+                        "X-Content-Type-Options": "nosniff",
+                    },
+                )
             case ("GET", ["" | "index.html"]):
                 self.__raw(
                     200,
@@ -479,7 +921,9 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                 )
             case ("GET", ["connect.sh"]):
                 self.__require_client()
-                script = hub.script("connect.sh", self.__request_host(), self.__bearer())
+                script = hub.script(
+                    "connect.sh", self.__request_host(), self.__bearer()
+                )
                 self.__raw(200, script.encode(), {"Content-Type": "text/x-shellscript"})
             case ("GET", ["setup"]):
                 self.__require_client()
@@ -501,9 +945,7 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                 self.__require_client()
                 self.__json(
                     200,
-                    hub.report_provider_pair(
-                        self.__bearer(), self.__json_body(body)
-                    ),
+                    hub.report_provider_pair(self.__bearer(), self.__json_body(body)),
                 )
             case ("POST", ["components"]):
                 self.__require_client()
@@ -516,6 +958,7 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                     self.headers.get("X-Component-Name", ""),
                     self.headers.get("X-Component-Root", ""),
                     allow,
+                    self.headers.get("X-Component-Previous-Token", ""),
                 )
                 self.__raw(
                     201, component.token.encode(), {"Content-Type": "text/plain"}
@@ -530,12 +973,26 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                     raise ComponentError(403, f"component {name} does not allow read")
                 path = (query.get("path") or ["."])[0]
                 if path.startswith("/") or ".." in path.split("/"):
-                    raise ComponentError(400, "inventory path must remain inside the component")
+                    raise ComponentError(
+                        400, "inventory path must remain inside the component"
+                    )
                 job = component.submit(Job("list", path, b"", hub.timeout(None)))
                 if job.status:
                     raise ComponentError(409, job.output.decode("utf-8", "replace"))
-                files = [line for line in job.output.decode("utf-8", "replace").splitlines() if line]
-                self.__json(200, {"component": name, "path": path, "files": files, "count": len(files)})
+                files = [
+                    line
+                    for line in job.output.decode("utf-8", "replace").splitlines()
+                    if line
+                ]
+                self.__json(
+                    200,
+                    {
+                        "component": name,
+                        "path": path,
+                        "files": files,
+                        "count": len(files),
+                    },
+                )
             case ("GET", ["history"]):
                 self.__require_client()
                 self.__json(200, {"conversations": hub.history.list()})
@@ -546,8 +1003,12 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                 mode = request.get("mode", "chat")
                 model = request.get("model", "")
                 component = request.get("component", "")
-                if not all(isinstance(value, str) for value in (title, mode, model, component)):
-                    raise ComponentError(400, "title, mode, model, and component must be strings")
+                if not all(
+                    isinstance(value, str) for value in (title, mode, model, component)
+                ):
+                    raise ComponentError(
+                        400, "title, mode, model, and component must be strings"
+                    )
                 if mode not in {"chat", "agent"}:
                     raise ComponentError(400, "mode must be chat or agent")
                 self.__json(201, hub.history.create(title, mode, model, component))
@@ -563,12 +1024,18 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                 title = request.get("title", "New chat")
                 mode = request.get("mode", "chat")
                 component = request.get("component", "")
-                if not all(isinstance(value, str) for value in (title, mode, component)):
-                    raise ComponentError(400, "title, mode, and component must be strings")
+                if not all(
+                    isinstance(value, str) for value in (title, mode, component)
+                ):
+                    raise ComponentError(
+                        400, "title, mode, and component must be strings"
+                    )
                 if mode not in {"chat", "agent"}:
                     raise ComponentError(400, "mode must be chat or agent")
                 try:
-                    self.__json(200, hub.history.update(conversation_id, title, mode, component))
+                    self.__json(
+                        200, hub.history.update(conversation_id, title, mode, component)
+                    )
                 except KeyError as error:
                     raise ComponentError(404, "conversation not found") from error
             case ("PUT", ["history", conversation_id, "model"]):
@@ -603,14 +1070,20 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                     or not isinstance(item.get("content"), str)
                     for item in messages
                 ):
-                    raise ComponentError(400, "messages must be a list of role/content objects")
+                    raise ComponentError(
+                        400, "messages must be a list of role/content objects"
+                    )
                 try:
                     existing = hub.history.get(conversation_id)
                     hub.history.append(
                         conversation_id,
                         [(item["role"], item["content"]) for item in messages],
                     )
-                    if not existing["messages"] and existing["title"] == "New chat" and messages:
+                    if (
+                        not existing["messages"]
+                        and existing["title"] == "New chat"
+                        and messages
+                    ):
                         first = messages[0]["content"].strip().replace("\n", " ")
                         title = first[:52] + ("…" if len(first) > 52 else "")
                         hub.history.update(
@@ -628,7 +1101,24 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                 model = request.get("model")
                 if model is not None and not isinstance(model, str):
                     raise ComponentError(400, "model must be a string")
-                self.__json(200, hub.complete_chat(self.__bearer(), conversation_id, model))
+                auto_approve = request.get("auto_approve_commands", False)
+                if not isinstance(auto_approve, bool):
+                    raise ComponentError(
+                        400, "auto_approve_commands must be a boolean"
+                    )
+                self.__json(
+                    200,
+                    hub.complete_chat(
+                        self.__bearer(), conversation_id, model, auto_approve
+                    ),
+                )
+            case ("POST", ["history", conversation_id, "approvals", approval_id]):
+                self.__require_client()
+                approved = self.__json_body(body).get("approved")
+                if not isinstance(approved, bool):
+                    raise ComponentError(400, "approved must be a boolean")
+                hub.decide_tool_approval(conversation_id, approval_id, approved)
+                self.__json(200, {"approval_id": approval_id, "approved": approved})
             case ("DELETE", ["components", name]):
                 if not hub.is_authorized(self.__bearer()):
                     hub.registry.authenticate(name, self.__bearer())
@@ -638,6 +1128,7 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                 component = hub.registry.authenticate(name, self.__bearer())
                 job = component.next_job(hub.poll_seconds)
                 if component.revoked:
+                    hub.registry.acknowledge_revocation(name, component)
                     self.__raw(410, b"")
                 elif job is None:
                     self.__raw(204, b"")

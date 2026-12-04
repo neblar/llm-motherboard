@@ -4,16 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Chat | LLM Motherboard</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
     :root { color-scheme: light; --ink: #17212b; --muted: #66717d; --line: #e2e8ee; --panel: #fff; --canvas: #f3f6f8; --accent: #1769e0; --accent-soft: #e8f0ff; --error: #aa263b; --shadow: 0 18px 50px rgba(23, 33, 43, .08); }
     * { box-sizing: border-box; }
     body { margin: 0; color: var(--ink); background: var(--canvas); font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; letter-spacing: 0; }
     .shell { min-height: 100vh; display: block; }
     .sidebar { display: none; }
-    .brand { display: flex; align-items: center; gap: 12px; padding: 0 8px 30px; color: #fff; text-decoration: none; }
+    .brand { display: flex; align-items: center; gap: 12px; padding: 0 8px; color: #fff; text-decoration: none; }
     .brand strong { font-size: 17px; }
     .mark { width: 28px; height: 28px; flex-shrink: 0; display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; }
-    .mark span { background: #5da0ff; border-radius: 5px; }
+    .mark span { background: #5da0ff; border-radius: 38%; }
     .mark span:last-child { background: #f6c85f; }
     nav { display: grid; gap: 6px; }
     nav a { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 8px; color: #a9b5c1; text-decoration: none; }
@@ -32,14 +33,12 @@
     body.authenticated .top-nav { display: flex; }
     .top-nav a { padding: 9px 12px; color: var(--muted); text-decoration: none; border-radius: 8px; font-size: 14px; }
     .top-nav a:hover, .top-nav a[aria-current="page"] { color: #1558b8; background: var(--accent-soft); }
-    .component-live { display: none; align-items: center; gap: 8px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; white-space: nowrap; }
-    body.authenticated .component-live { display: inline-flex; }
-    .live-dot { width: 8px; height: 8px; border-radius: 50%; background: #16a36a; box-shadow: 0 0 0 3px #dff5e9; }
+    .component-count { display: inline-grid; place-items: center; flex: 0 0 16px; width: 16px; height: 16px; margin-left: 2px; transform: translateY(-.4em); border-radius: 50%; background: #d92d3a; color: #fff; font-size: 9px; font-weight: 700; line-height: 1; }
     main { max-width: 1600px; margin: 0 auto; padding: 20px clamp(16px, 3vw, 40px); }
     main[data-page="chat"] { width: 100%; max-width: none; flex: 1 1 0; min-height: 0; padding: 10px 18px 14px; display: flex; flex-direction: column; }
     main[data-page="chat"] > .heading { display: none; }
     body.authenticated main[data-page="chat"] > #login, body.authenticated main[data-page="chat"] > #message { display: none; }
-    main[data-page="chat"] > #content { display: flex; flex: 1 1 0; min-height: 0; }
+    main[data-page="chat"] > #content { display: flex; flex: 1 1 0; width: 100%; min-width: 0; min-height: 0; }
     body:not(.authenticated) main { min-height: calc(100dvh - 60px); display: grid; align-content: start; }
     body:not(.authenticated) main > .heading { display: none; }
     body:not(.authenticated) main > #message { width: min(460px, calc(100% - 32px)); margin: -4px auto 0; }
@@ -101,35 +100,63 @@
     .command-field { width: 100%; min-width: 0; resize: vertical; padding: 12px; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--ink); font-family: "IBM Plex Mono", "DejaVu Sans Mono", monospace; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
     .feedback { min-height: 20px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
     #chat-page { display: flex; flex: 1 1 0; width: 100%; min-width: 0; min-height: 0; flex-direction: column; }
-    .chat-shell { display: grid; grid-template-columns: 245px minmax(0, 1fr); flex: 1 1 0; min-width: 0; min-height: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); box-shadow: 0 8px 30px rgba(23,33,43,.06); }
+    .chat-shell { display: grid; grid-template-columns: 245px minmax(0, 1fr); flex: 1 1 0; width: 100%; min-width: 0; min-height: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); box-shadow: 0 8px 30px rgba(23,33,43,.06); }
     .chat-sidebar { min-height: 0; border-right: 1px solid var(--line); background: #f8fafc; padding: 14px; overflow: auto; }
-    .chat-sidebar h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 4px 0 16px; }
+    .conversation-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0 12px; }
+    .conversation-heading h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0; }
+    .chat-sidebar #new-chat { width: auto; min-height: 30px; padding: 4px 8px; border: 0; background: transparent; color: var(--accent); box-shadow: none; font-size: 12px; font-weight: 600; white-space: nowrap; }
+    .chat-sidebar #new-chat:hover { background: var(--accent-soft); color: #1252b6; }
     .chat-list { display: grid; gap: 5px; max-height: none; overflow-y: auto; }
-    .chat-list button { width: 100%; text-align: left; border: 0; background: transparent; padding: 11px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .chat-list button:hover, .chat-list button.active { background: var(--accent-soft); color: #1252b6; }
-    .chat-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+    .conversation-item { display: flex; align-items: center; gap: 4px; min-width: 0; border-radius: 8px; }
+    .conversation-item.active, .conversation-item:hover { background: var(--accent-soft); color: #1252b6; }
+    .conversation-select { flex: 1; min-width: 0; text-align: left; border: 0; background: transparent; padding: 10px 8px 10px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .conversation-item:hover .conversation-select, .conversation-item.active .conversation-select { background: transparent; color: inherit; }
+    .conversation-delete, .icon-button { display: inline-grid; place-items: center; flex: 0 0 auto; width: 34px; min-height: 34px; padding: 6px; border: 0; background: transparent; color: var(--muted); }
+    .conversation-delete:hover, .icon-button:hover { background: rgba(23, 105, 224, .1); color: var(--error); }
+    .chat-title { display: flex; align-items: flex-start; min-width: 0; gap: 3px; }
+    .chat-title h2 { min-width: 0; }
+    .chat-title sup { line-height: 0; }
+    #edit-chat-title { display: inline-grid; place-items: center; width: 19px; min-height: 19px; padding: 2px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); vertical-align: super; }
+    #edit-chat-title:hover { background: var(--accent-soft); color: var(--accent); }
+    #edit-chat-title svg { width: 13px; height: 13px; }
+    #chat-title-input { width: min(460px, 55vw); min-height: 36px; padding: 5px 8px; font-size: 18px; font-weight: 600; }
+    .chat-heading { min-width: 0; }
+    .chat-main { display: flex; flex-direction: column; width: 100%; min-width: 0; min-height: 0; }
     .chat-header { flex: 0 0 auto; display: flex; align-items: center; gap: 14px; padding: 12px 18px; border-bottom: 1px solid var(--line); }
     .chat-header h2 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .chat-header small { color: var(--muted); }
-    .chat-log { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-behavior: smooth; padding: 22px clamp(16px, 4vw, 56px); background: #fff; }
-    .chat-main #chat-messages { flex: 1 1 0; min-height: 0; margin: 0; overflow-y: auto; overscroll-behavior: contain; }
+    .chat-log { flex: 1 1 0; width: 100%; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-behavior: auto; padding: 22px 0; background: #fff; }
+    .chat-main #chat-messages { flex: 1 1 0; width: 100%; min-width: 0; min-height: 0; margin: 0; overflow-y: auto; overscroll-behavior: contain; padding: 50px; }
     .chat-main #chat-messages.empty { display: grid; place-items: center; padding: 24px; }
-    .chat-message { max-width: min(900px, 100%); margin: 0 auto 16px; padding: 13px 16px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.58; }
-    .chat-message.user { margin-right: 0; background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
-    .chat-message.assistant { margin-left: 0; background: #eef2f6; border-bottom-left-radius: 4px; }
+    .chat-message { width: fit-content; max-width: min(760px, 88%); margin: 0 0 16px; padding: 13px 16px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.58; }
+    .chat-message.user { max-width: min(680px, 82%); margin-right: 0; margin-left: auto; background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
+    .chat-message.assistant { margin-right: auto; margin-left: 0; background: #eef2f6; border-bottom-left-radius: 4px; }
+    .chat-message.status { width: 100%; max-width: 760px; margin: 8px 0 16px; padding: 9px 13px; border: 1px solid var(--line); background: #f8fafc; color: var(--muted); font-size: 13px; white-space: pre-wrap; }
+    .chat-message.status strong { display: inline; margin: 0 8px 0 0; }
     .chat-message strong { display: block; margin-bottom: 5px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; opacity: .7; }
-    .chat-compose { flex: 0 0 auto; padding: 12px clamp(14px, 4vw, 48px) 10px; border-top: 1px solid var(--line); background: #fff; }
-    .chat-compose .credentials { align-items: flex-end; }
-    .chat-compose input { min-height: 48px; }
-    .chat-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .chat-compose { display: flex; flex: 0 0 clamp(170px, 24vh, 280px); flex-direction: column; width: 100%; padding: 0; border-top: 1px solid #edf0f3; background: #fff; }
+    #chat-form { display: flex; flex: 1 1 auto; flex-direction: column; width: 100%; min-width: 0; min-height: 0; margin: 0; }
+    .message-composer { display: flex; flex: 1 1 auto; flex-direction: column; width: 100%; min-width: 0; min-height: 0; padding: 12px 14px 8px; border: 0; border-radius: 0; background: #fff; box-shadow: none; }
+    .message-composer:focus-within { box-shadow: none; }
+    .message-composer textarea { display: block; flex: 1 1 auto; width: 100%; min-width: 0; min-height: 0; resize: none; padding: 8px 2px 12px; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; line-height: 1.55; }
+    .message-composer textarea:focus-visible { outline: 0; }
+    .message-composer textarea::placeholder { color: #89939d; }
+    .composer-toolbar { display: flex; align-items: center; gap: 10px; min-height: 38px; }
     .danger { color: var(--error); }
-    .chat-settings { display: flex; align-items: center; gap: 9px; }
-    .chat-settings select { width: auto; max-width: 240px; padding: 9px 11px; border-radius: 8px; }
+    .chat-settings { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; }
+    .chat-settings select { width: auto; max-width: min(320px, 42vw); height: 34px; padding: 4px 28px 4px 10px; border: 1px solid transparent; border-radius: 9px; background-color: #f4f6f8; color: #4c5966; font-size: 12px; }
+    .chat-settings select:hover { border-color: #dce2e8; background-color: #eef1f4; }
+    .composer-toolbar button { min-height: 36px; padding: 7px 12px; border-radius: 10px; font-size: 13px; }
+    .auto-approve-setting { display: flex; align-items: center; gap: 7px; margin: 0 auto 0 0; color: #68737e; font-size: 12px; line-height: 1.25; font-weight: 400; cursor: pointer; }
+    .auto-approve-setting input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
+    #chat-form button.primary { display: inline-grid; place-items: center; flex: 0 0 36px; width: 36px; min-height: 36px; padding: 0; border-radius: 11px; box-shadow: none; }
+    #chat-form button.primary svg { width: 18px; height: 18px; }
+    #chat-status { width: 100%; margin: 0; padding: 0 14px 6px; min-height: 0; }
     .tool-card { max-width: min(760px, 88%); margin: 12px auto; border: 1px solid var(--line); border-radius: 10px; background: #f8fafc; overflow: hidden; }
     .tool-card summary { padding: 10px 14px; color: #4a5968; font-size: 13px; cursor: pointer; }
     .tool-card pre { max-height: 260px; overflow: auto; padding: 14px; margin: 0; border-top: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, monospace; }
-    .chat-footnote { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
-    .chat-compose .chat-actions { margin-top: 6px; }
+    .tool-approval-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); }
+    .tool-approval-actions button { min-height: 34px; padding: 6px 12px; border-radius: 7px; }
     #chat-status { margin: 4px 0 0; min-height: 0; }
     .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
     .integration-tabs { display: flex; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
@@ -150,7 +177,7 @@
     @media (max-width: 760px) {
       .topbar { min-height: 54px; padding: 8px 12px; gap: 6px; flex-wrap: wrap; }
       .top-nav { order: 4; width: 100%; overflow-x: auto; }
-      .component-live { margin-left: auto; }
+      .top-nav { margin-left: auto; }
       main { padding: 18px 12px; }
       main[data-page="chat"] { padding: 8px; }
       h1 { font-size: 24px; }
@@ -160,17 +187,24 @@
       .setup-fields { grid-template-columns: minmax(0, 1fr); }
       .chat-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); min-height: 0; border-radius: 10px; }
       .chat-sidebar { display: flex; align-items: center; gap: 10px; max-height: 92px; padding: 8px; border-right: 0; border-bottom: 1px solid var(--line); overflow: hidden; }
-      .chat-sidebar h2 { display: none; }
-      .chat-sidebar #new-chat { width: auto !important; flex: 0 0 auto; min-height: 36px; padding: 6px 10px; font-size: 13px; }
+      .conversation-heading { flex: 0 0 auto; margin: 0; }
+      .conversation-heading h2 { display: none; }
+      .chat-sidebar #new-chat { flex: 0 0 auto; }
       .chat-list { display: flex; gap: 4px; min-width: 0; overflow-x: auto; }
-      .chat-list button { width: auto; max-width: 190px; flex: 0 0 auto; padding: 8px; font-size: 12px; }
+      .conversation-item { width: max-content; max-width: 240px; flex: 0 0 auto; }
+      .conversation-select { width: auto; max-width: 190px; flex: 0 1 auto; padding: 8px; font-size: 12px; }
+      .conversation-delete { width: 30px; min-height: 30px; }
       .chat-header { align-items: flex-start; flex-wrap: wrap; padding: 10px 12px; }
       .chat-header h2 { font-size: 16px; }
+      #chat-title-input { font-size: 16px; }
       .chat-header small { font-size: 11px; }
-      .chat-log { padding: 14px 10px; }
-      .chat-compose { padding: 9px 10px 7px; }
-      .chat-settings { width: 100%; flex-wrap: wrap; }
-      .chat-settings select { flex: 1; max-width: none; }
+      .chat-log { padding: 14px 12px; }
+      .chat-compose { flex-basis: clamp(150px, 26vh, 240px); }
+      .message-composer { padding: 10px 10px 8px; }
+      .composer-toolbar { gap: 6px; }
+      .chat-settings select { max-width: min(48vw, 220px); }
+      .auto-approve-setting { gap: 5px; font-size: 11px; }
+      #chat-form button.primary { flex-basis: 34px; width: 34px; min-height: 34px; }
       td, th { padding-left: 8px; padding-right: 8px; }
     }
   </style>
@@ -185,10 +219,9 @@
         <a class="brand top-brand" href="#/chat"><div class="mark" aria-hidden="true"><span></span><span></span><span></span><span></span></div><strong>Motherboard</strong></a>
         <nav class="top-nav" aria-label="Dashboard pages">
           <a href="#/chat" data-page="chat">Chat</a>
-          <a href="#/components" data-page="components">Components</a>
+          <a href="#/components" data-page="components">Components<span id="header-component-count" class="component-count" aria-label="0 connected components">0</span></a>
           <a href="#/integrations" data-page="integrations">Integrations</a>
         </nav>
-        <span class="component-live" title="Connected components"><span class="live-dot" aria-hidden="true"></span><span id="header-component-count">0 components</span></span>
         <button id="signout" type="button" hidden>Sign out</button>
       </header>
       <main>
@@ -233,20 +266,17 @@
           <section id="chat-page" aria-label="Agent chat" hidden>
             <div class="chat-shell">
               <aside class="chat-sidebar">
-                <button id="new-chat" class="primary" type="button" style="width:100%">+ New conversation</button>
-                <h2>Conversations</h2>
+                <div class="conversation-heading"><h2>Conversations</h2><button id="new-chat" type="button">+ New</button></div>
                 <div id="chat-list" class="chat-list"><p class="feedback">No conversations yet.</p></div>
               </aside>
               <div class="chat-main">
-                <header class="chat-header"><div><h2 id="chat-heading">Start a conversation</h2><small id="chat-meta">Choose a model to start · all connected workspaces are available</small></div><div class="chat-settings"><select id="chat-model" aria-label="Model"><option value="">Select a model</option></select></div></header>
-                <div id="chat-messages" class="empty">Your conversation will appear here.</div>
+                <header class="chat-header"><div class="chat-heading"><div class="chat-title"><h2 id="chat-heading">Start a conversation</h2><sup><button id="edit-chat-title" type="button" aria-label="Edit conversation name" title="Edit conversation name" hidden><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg></button></sup></div></div></header>
+                <div id="chat-messages" class="chat-log empty">Your conversation will appear here.</div>
                 <div class="chat-compose">
                   <form id="chat-form" hidden>
                     <label class="sr-only" for="chat-input">Message</label>
-                    <div class="credentials"><input id="chat-input" required autocomplete="off" placeholder="Message the motherboard…"><button class="primary" type="submit">Send</button></div>
+                    <div class="message-composer"><textarea id="chat-input" required rows="2" placeholder="Message the motherboard… (Enter to send · Shift+Enter for a new line)"></textarea><div class="composer-toolbar"><div class="chat-settings"><select id="chat-model" aria-label="Model"><option value="">Select a model</option></select></div><label class="auto-approve-setting" title="Auto-approve only exact date and pwd diagnostics. Every other command still requires individual approval."><input id="auto-approve-commands" type="checkbox">Auto-approve date/pwd</label><button class="primary" type="submit" aria-label="Send message" title="Send message"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></svg></button></div></div>
                   </form>
-                  <div class="chat-actions"><button id="save-chat" type="button" disabled>Rename</button><button id="clear-chat" type="button" disabled>Clear</button><button id="delete-chat" class="danger" type="button" disabled>Delete</button></div>
-                  <p class="chat-footnote">The assistant can inspect any connected readable workspace as needed. Access is read-only; it cannot execute commands or change files.</p>
                   <p id="chat-status" class="feedback" role="status" aria-live="polite"></p>
                 </div>
               </div>
@@ -289,8 +319,8 @@
     const componentName = document.querySelector('#component-name');
     const chatList = document.querySelector('#chat-list');
     const chatHeading = document.querySelector('#chat-heading');
-    const chatMeta = document.querySelector('#chat-meta');
     const chatModel = document.querySelector('#chat-model');
+    const autoApproveCommands = document.querySelector('#auto-approve-commands');
     const chatStatus = document.querySelector('#chat-status');
     const pages = {
       components: { title: 'Components', element: document.querySelector('#components-page') },
@@ -302,10 +332,16 @@
     let generation = 0;
     let catalogLoaded = false;
     let catalogLoading = false;
+    let modelsLoaded = false;
+    let modelLoadPromise = null;
     let connectingVSCode = false;
     let apiAddress = '';
     let conversations = [];
     let activeConversation = '';
+    autoApproveCommands.checked = localStorage.getItem('llm-motherboard-auto-approve-commands') === 'true';
+    autoApproveCommands.addEventListener('change', () => {
+      localStorage.setItem('llm-motherboard-auto-approve-commands', String(autoApproveCommands.checked));
+    });
 
     function route() {
       let name = location.hash.slice(2);
@@ -432,8 +468,14 @@
       chatList.replaceChildren();
       if (!conversations.length) { const empty = document.createElement('p'); empty.className = 'feedback'; empty.textContent = 'No conversations yet.'; chatList.append(empty); }
       for (const conversation of conversations) {
-        const item = document.createElement('button'); item.type = 'button'; item.textContent = conversation.title; item.classList.toggle('active', conversation.id === activeConversation);
-        item.addEventListener('click', () => showConversation(conversation.id).catch(error => chatStatus.textContent = error.message)); chatList.append(item);
+        const item = document.createElement('div'); item.className = 'conversation-item'; item.classList.toggle('active', conversation.id === activeConversation);
+        const select = document.createElement('button'); select.type = 'button'; select.className = 'conversation-select'; select.textContent = conversation.title;
+        select.setAttribute('aria-current', conversation.id === activeConversation ? 'true' : 'false');
+        select.addEventListener('click', () => showConversation(conversation.id).catch(error => chatStatus.textContent = error.message));
+        const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'conversation-delete danger'; remove.setAttribute('aria-label', `Delete ${conversation.title}`); remove.title = 'Delete conversation';
+        remove.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg>';
+        remove.addEventListener('click', event => { event.stopPropagation(); deleteConversation(conversation.id, conversation.title).catch(error => chatStatus.textContent = error.message); });
+        item.append(select, remove); chatList.append(item);
       }
       updateChatActions();
     }
@@ -445,59 +487,180 @@
       for (const component of list) {
         // Components are discovered automatically for assistant tool access.
       }
-      document.querySelector('#header-component-count').textContent = `${list.length} component${list.length === 1 ? '' : 's'}`;
+      const componentCount = document.querySelector('#header-component-count');
+      componentCount.textContent = String(list.length);
+      componentCount.setAttribute('aria-label', `${list.length} connected component${list.length === 1 ? '' : 's'}`);
     }
 
     function updateChatActions() {
       const enabled = Boolean(apiKey && activeConversation);
-      for (const id of ['save-chat', 'clear-chat', 'delete-chat']) document.querySelector(`#${id}`).disabled = !enabled;
+      document.querySelector('#edit-chat-title').hidden = !enabled;
       document.querySelector('#chat-form').hidden = !apiKey;
     }
 
     async function loadModels() {
       if (!apiKey) return;
+      if (modelLoadPromise) return modelLoadPromise;
+      const currentGeneration = generation;
       const selectedModel = chatModel.value;
-      const response = await fetch('/setup', {headers:{Authorization:`Bearer ${apiKey}`}, cache:'no-store'});
-      if (!response.ok) return;
-      const data = await response.json();
-      chatModel.replaceChildren(new Option('Select a model', ''));
-      for (const model of data.models) chatModel.append(new Option(model, model));
-      if (data.models.includes(selectedModel)) chatModel.value = selectedModel;
+      chatModel.disabled = true;
+      if (!modelsLoaded) chatModel.replaceChildren(new Option('Loading models…', ''));
+      const pendingLoad = (async () => {
+        const response = await fetch('/setup', {headers:{Authorization:`Bearer ${apiKey}`}, cache:'no-store'});
+        if (!response.ok) throw new Error(`Could not load models (HTTP ${response.status}).`);
+        const data = await response.json();
+        if (currentGeneration !== generation) return;
+        chatModel.replaceChildren(new Option(data.models.length ? 'Select a model' : 'No models available', ''));
+        for (const model of data.models) chatModel.append(new Option(model, model));
+        if (data.models.includes(selectedModel)) chatModel.value = selectedModel;
+        modelsLoaded = true;
+      })().catch(error => {
+        if (currentGeneration === generation && !modelsLoaded) chatModel.replaceChildren(new Option('Models unavailable — retry', ''));
+        throw error;
+      }).finally(() => {
+        if (currentGeneration === generation) chatModel.disabled = false;
+        if (modelLoadPromise === pendingLoad) modelLoadPromise = null;
+      });
+      modelLoadPromise = pendingLoad;
+      return pendingLoad;
     }
 
-    async function showConversation(id) {
+    async function showConversation(id, snapshot = null) {
       activeConversation = id;
       if (id) localStorage.setItem('llm-motherboard-active-conversation', id);
       else localStorage.removeItem('llm-motherboard-active-conversation');
       const panel = document.querySelector('#chat-messages');
-      if (!id) { panel.className = 'chat-log empty'; panel.textContent = 'Select a conversation or start a new one.'; chatHeading.textContent = 'Start a conversation'; chatMeta.textContent = 'Choose a model to start · all connected workspaces are available'; updateChatActions(); return; }
-      const response = await fetch(`/history/${encodeURIComponent(id)}`, {headers:{Authorization:`Bearer ${apiKey}`}, cache:'no-store'});
-      if (!response.ok) throw new Error(`Conversation returned HTTP ${response.status}.`);
-      const conversation = await response.json();
+      if (!id) { panel.className = 'chat-log empty'; panel.textContent = 'Select a conversation or start a new one.'; chatHeading.textContent = 'Start a conversation'; updateChatActions(); return; }
+      let conversation = snapshot;
+      if (!conversation) {
+        const response = await fetch(`/history/${encodeURIComponent(id)}`, {headers:{Authorization:`Bearer ${apiKey}`}, cache:'no-store'});
+        if (!response.ok) throw new Error(`Conversation returned HTTP ${response.status}.`);
+        conversation = await response.json();
+      }
       panel.className = 'chat-log'; panel.replaceChildren();
+      let liveProgress = null;
       for (const item of conversation.messages) {
+        if (item.role === 'live') {
+          liveProgress = item;
+          continue;
+        }
+        if (item.role === 'status') {
+          let detail; try { detail = JSON.parse(item.content); } catch { detail = {status:'thinking'}; }
+          const progress = document.createElement('div'); progress.className = 'chat-message status';
+          const label = document.createElement('strong'); label.textContent = detail.model ? `Assistant · ${detail.model}` : 'Assistant';
+          const text = document.createElement('span');
+          if (detail.status === 'model_round') {
+            text.textContent = `Model request · round ${detail.round}`;
+          } else if (detail.status === 'tool_calls') {
+            const calls = Array.isArray(detail.tools) ? detail.tools : [];
+            const summary = calls.map(call => {
+              let args = {}; try { args = typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments || {}; } catch {}
+              return `${call.name || 'workspace tool'} · ${args.component || 'workspace'}:${args.path || '.'}`;
+            }).join('\n');
+            text.textContent = `Round ${detail.round || '?'} · requested ${calls.length} tool${calls.length === 1 ? '' : 's'}${summary ? `\n${summary}` : ''}${detail.detail ? `\n${detail.detail}` : ''}`;
+          } else if (detail.status === 'complete') text.textContent = 'Response complete.';
+          else if (detail.status === 'error') text.textContent = detail.message || 'Response failed.';
+          else text.textContent = detail.message || detail.status;
+          progress.append(label, text); panel.append(progress);
+          continue;
+        }
         if (item.role === 'tool') {
           const tool = document.createElement('details'); tool.className = 'tool-card';
           let detail; try { detail = JSON.parse(item.content); } catch { detail = {name:'Workspace activity', result:item.content}; }
-          const label = detail.name === 'read_file' ? 'Read file' : detail.name === 'list_files' ? 'List files' : 'Workspace activity';
+          const label = detail.name === 'read_file' ? 'Read file' : detail.name === 'list_files' ? 'List files' : detail.name === 'component_exec' ? 'Command approval' : 'Workspace activity';
           const running = detail.status === 'running';
           const failed = detail.status === 'error';
-          const summary = document.createElement('summary'); summary.textContent = `${running ? '⏳ ' : failed ? '⚠ ' : '✓ '}${label} · ${detail.component || 'workspace'}:${detail.arguments?.path || ''}${running ? ' — in progress' : failed ? ' — failed' : ''}`;
-          const output = document.createElement('pre'); output.textContent = running ? 'Waiting for workspace response…' : (detail.result || 'Completed.');
+          const autoApproved = detail.name === 'component_exec' && !detail.arguments?.approval_id;
+          const approvalId = detail.arguments?.approval_id;
+          const approvalResolved = approvalId && conversation.messages.some(candidate => {
+            if (candidate.role !== 'tool') return false;
+            try {
+              const resolved = JSON.parse(candidate.content);
+              return resolved.arguments?.approval_id === approvalId && ['complete', 'error'].includes(resolved.status);
+            } catch { return false; }
+          });
+          const pendingApproval = detail.status === 'approval_pending' && !approvalResolved;
+          const summary = document.createElement('summary'); summary.textContent = `${pendingApproval ? '⚠ ' : running ? '⏳ ' : failed ? '⚠ ' : '✓ '}${label} · ${detail.component || 'workspace'}${pendingApproval ? ' — approval required' : running ? ' — running' : failed ? ' — failed' : autoApproved ? ' — auto-approved' : ' — completed'}`;
+          const output = document.createElement('pre'); output.textContent = pendingApproval ? detail.arguments?.command || '' : running ? 'Waiting for workspace response…' : (detail.result || 'Completed.');
+          if (pendingApproval && detail.arguments?.approval_id) {
+            const actions = document.createElement('div'); actions.className = 'tool-approval-actions';
+            actions.dataset.approvalId = detail.arguments.approval_id;
+            for (const [approved, text] of [[false, 'Deny'], [true, 'Approve and run']]) {
+              const button = document.createElement('button'); button.type = 'button'; button.textContent = text;
+              button.addEventListener('click', async () => {
+                button.disabled = true;
+                try {
+                  const response = await fetch(`/history/${encodeURIComponent(id)}/approvals/${encodeURIComponent(detail.arguments.approval_id)}`, {method:'POST', headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'}, body:JSON.stringify({approved})});
+                  if (!response.ok) throw new Error(`Approval request failed (HTTP ${response.status}).`);
+                  actions.textContent = approved ? 'Approved — waiting for component…' : 'Denied — waiting for assistant…';
+                } catch (error) { chatStatus.textContent = error.message; button.disabled = false; }
+              });
+              actions.append(button);
+            }
+            tool.append(summary, output, actions); panel.append(tool); continue;
+          }
+          tool.open = running;
           tool.append(summary, output); panel.append(tool);
           continue;
         }
-        const messageItem = document.createElement('div'); messageItem.className = `chat-message ${item.role}`; const role = document.createElement('strong'); role.textContent = item.role; messageItem.append(role, document.createTextNode(item.content)); panel.append(messageItem);
+        const messageItem = document.createElement('div'); messageItem.className = `chat-message ${item.role}`; const role = document.createElement('strong'); role.textContent = item.role === 'assistant' && item.model ? item.model : item.role; messageItem.append(role, document.createTextNode(item.content)); panel.append(messageItem);
+      }
+      if (liveProgress) {
+        let detail; try { detail = JSON.parse(liveProgress.content); } catch { detail = {status:'thinking'}; }
+        const progress = document.createElement('div'); progress.id = 'chat-live-progress'; progress.className = 'chat-message status';
+        const label = document.createElement('strong'); label.textContent = detail.model ? `Assistant · ${detail.model}` : 'Assistant';
+        const text = document.createElement('span');
+        text.textContent = detail.status === 'streaming' ? `Generating response…\n${detail.content || ''}` : 'Thinking…';
+        progress.append(label, text); panel.append(progress);
       }
       chatHeading.textContent = conversation.title;
-      const activityCount = conversation.messages.filter(item => item.role === 'tool').length;
-      chatMeta.textContent = `${conversation.model || 'Model not selected'} · ${activityCount} workspace activity steps`;
       chatModel.value = conversation.model || '';
       updateChatActions();
       panel.scrollTop = panel.scrollHeight;
     }
 
+    function updateConversationProgress(conversation) {
+      const panel = document.querySelector('#chat-messages');
+      const approval = conversation.messages.find(item => {
+        if (item.role !== 'tool') return false;
+        try { return JSON.parse(item.content).status === 'approval_pending'; } catch { return false; }
+      });
+      if (approval) {
+        const detail = JSON.parse(approval.content);
+        const rendered = [...panel.querySelectorAll('.tool-approval-actions')].some(actions => actions.dataset.approvalId === detail.arguments?.approval_id);
+        const resolved = conversation.messages.some(item => {
+          if (item.role !== 'tool') return false;
+          try {
+            const result = JSON.parse(item.content);
+            return result.arguments?.approval_id === detail.arguments?.approval_id && ['complete', 'error'].includes(result.status);
+          } catch { return false; }
+        });
+        if (!rendered && !resolved) { showConversation(conversation.id, conversation); return; }
+      }
+      const live = conversation.messages.findLast(item => item.role === 'live');
+      let progress = panel.querySelector('#chat-live-progress');
+      if (!live) { progress?.remove(); return; }
+      let detail; try { detail = JSON.parse(live.content); } catch { detail = {status:'thinking'}; }
+      if (!progress) {
+        progress = document.createElement('div');
+        progress.id = 'chat-live-progress';
+        progress.className = 'chat-message status';
+        const label = document.createElement('strong');
+        const text = document.createElement('span');
+        progress.append(label, text);
+        panel.append(progress);
+      }
+      progress.querySelector('strong').textContent = detail.model ? `Assistant · ${detail.model}` : 'Assistant';
+      progress.querySelector('span').textContent = detail.status === 'streaming' ? `Generating response…\n${detail.content || ''}` : 'Thinking…';
+    }
+
     async function newChat() {
+      if (!modelsLoaded) {
+        chatStatus.textContent = 'Loading available models…';
+        try { await loadModels(); }
+        catch (error) { chatStatus.textContent = error.message; return; }
+      }
+      if (!apiKey) return;
       if (!chatModel.value) { chatStatus.textContent = 'Choose a model before starting a conversation.'; chatModel.focus(); return; }
       const response = await fetch('/history', {method:'POST', headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'}, body:JSON.stringify({title:'New chat', mode:'agent', model:chatModel.value, component:''})});
       if (!response.ok) throw new Error(`Could not create conversation (HTTP ${response.status}).`);
@@ -508,7 +671,7 @@
       event.preventDefault();
       const input = document.querySelector('#chat-input'); const content = input.value.trim(); if (!content) return;
       if (!chatModel.value) { chatStatus.textContent = 'Choose a model to send a message.'; chatModel.focus(); return; }
-      input.disabled = true; chatStatus.textContent = 'Thinking…';
+      input.disabled = true; chatStatus.textContent = '';
       try {
         if (!activeConversation) await newChat();
         await saveChatSettings();
@@ -516,7 +679,7 @@
         if (!response.ok) throw new Error(`Could not save message (HTTP ${response.status}).`);
         input.value = '';
           await showConversation(activeConversation);
-          chatStatus.textContent = 'Thinking · connected workspaces available read-only…';
+          chatStatus.textContent = '';
           const conversationId = activeConversation;
           let polling = false;
           const timer = setInterval(async () => {
@@ -527,26 +690,19 @@
               if (!live.ok) return;
               const snapshot = await live.json();
               if (activeConversation !== conversationId) return;
-              const steps = snapshot.messages.filter(item => item.role === 'tool');
-              if (steps.length) {
-                await showConversation(conversationId);
-                const running = steps.filter(item => JSON.parse(item.content).status === 'running').length;
-                chatStatus.textContent = running
-                  ? `Working · ${steps.length} workspace step${steps.length === 1 ? '' : 's'} · ${running} in progress…`
-                  : `Working · ${steps.length} workspace step${steps.length === 1 ? '' : 's'} complete…`;
-              } else chatStatus.textContent = 'Thinking…';
+              updateConversationProgress(snapshot);
             } catch { /* Keep the completion request active if a progress refresh fails. */ }
             finally { polling = false; }
           }, 900);
           let completion;
           try {
-            completion = await fetch(`/history/${encodeURIComponent(conversationId)}/chat`, {method:'POST', headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'}, body:JSON.stringify({})});
+            completion = await fetch(`/history/${encodeURIComponent(conversationId)}/chat`, {method:'POST', headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'}, body:JSON.stringify({auto_approve_commands:autoApproveCommands.checked})});
           } finally {
             clearInterval(timer);
           }
         if (!completion.ok) { const error = await completion.json().catch(() => ({})); throw new Error(error.error || `Gateway completion failed (HTTP ${completion.status}).`); }
-        await showConversation(activeConversation); await loadHistory(); chatStatus.textContent = 'Response complete.';
-      } catch (error) { chatStatus.textContent = error.message; await showConversation(activeConversation); }
+        await showConversation(activeConversation); await loadHistory(); chatStatus.textContent = '';
+      } catch (error) { chatStatus.textContent = ''; await showConversation(activeConversation); }
       finally { input.disabled = false; input.focus(); }
     }
 
@@ -558,27 +714,46 @@
       if (!modelResponse.ok) throw new Error(`Could not save model selection (HTTP ${modelResponse.status}).`);
     }
 
-    async function updateConversation() {
-      const title = prompt('Conversation name', chatHeading.textContent);
-      if (!title?.trim()) return;
+    async function updateConversation(title) {
+      if (!activeConversation || !title.trim()) return;
       const current = conversations.find(item => item.id === activeConversation);
       const response = await fetch(`/history/${encodeURIComponent(activeConversation)}`, {method:'PATCH', headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'}, body:JSON.stringify({title:title.trim(), mode:current?.mode || 'chat', component:current?.component || ''})});
       if (!response.ok) throw new Error(`Could not save title (HTTP ${response.status}).`);
-      await loadHistory(); chatStatus.textContent = 'Conversation updated.';
+      chatHeading.textContent = title.trim(); await loadHistory(); chatStatus.textContent = 'Conversation renamed.';
     }
 
-    async function clearConversation() {
-      if (!confirm('Clear all messages from this conversation?')) return;
-      const response = await fetch(`/history/${encodeURIComponent(activeConversation)}/clear`, {method:'POST', headers:{Authorization:`Bearer ${apiKey}`} });
-      if (!response.ok) throw new Error(`Could not clear conversation (HTTP ${response.status}).`);
-      await showConversation(activeConversation); chatStatus.textContent = 'Messages cleared.';
+    function editConversationTitle() {
+      if (!activeConversation || document.querySelector('#chat-title-input')) return;
+      const originalTitle = chatHeading.textContent;
+      const input = document.createElement('input'); input.id = 'chat-title-input'; input.type = 'text'; input.maxLength = 120; input.value = originalTitle;
+      input.setAttribute('aria-label', 'Conversation name');
+      chatHeading.replaceWith(input); input.focus(); input.select();
+      let completed = false;
+      const finish = async save => {
+        if (completed) return;
+        completed = true;
+        const title = input.value.trim();
+        if (save && title && title !== originalTitle) {
+          try { await updateConversation(title); }
+          catch (error) { chatStatus.textContent = error.message; }
+        }
+        const heading = document.createElement('h2'); heading.id = 'chat-heading'; heading.textContent = save && title ? title : originalTitle;
+        input.replaceWith(heading);
+      };
+      input.addEventListener('keydown', event => {
+        if (event.key === 'Enter') { event.preventDefault(); finish(true); }
+        if (event.key === 'Escape') { event.preventDefault(); finish(false); }
+      });
+      input.addEventListener('blur', () => finish(true));
     }
 
-    async function deleteConversation() {
-      if (!confirm('Delete this conversation permanently?')) return;
-      const response = await fetch(`/history/${encodeURIComponent(activeConversation)}`, {method:'DELETE', headers:{Authorization:`Bearer ${apiKey}`} });
+    async function deleteConversation(id = activeConversation, title = chatHeading.textContent) {
+      if (!id || !confirm(`Delete “${title}” permanently? This cannot be undone.`)) return;
+      const response = await fetch(`/history/${encodeURIComponent(id)}`, {method:'DELETE', headers:{Authorization:`Bearer ${apiKey}`} });
       if (!response.ok) throw new Error(`Could not delete conversation (HTTP ${response.status}).`);
-      activeConversation = ''; await loadHistory(); await showConversation(''); chatStatus.textContent = 'Conversation deleted.';
+      const wasActive = activeConversation === id;
+      if (wasActive) { activeConversation = ''; await showConversation(''); }
+      await loadHistory(); chatStatus.textContent = 'Conversation deleted.';
     }
 
     async function connectVSCode() {
@@ -671,7 +846,10 @@
       copyStatus.textContent = '';
       setupStatus.textContent = vscodeStatus.textContent = '';
       conversations = []; activeConversation = '';
-      chatList.replaceChildren(); chatHeading.textContent = 'Start a conversation'; chatMeta.textContent = 'Choose a model to start · all connected workspaces are available'; chatModel.replaceChildren(new Option('Select a model', '')); updateChatActions();
+      modelsLoaded = false;
+      modelLoadPromise = null;
+      chatModel.disabled = false;
+      chatList.replaceChildren(); chatHeading.textContent = 'Start a conversation'; chatModel.replaceChildren(new Option('Select a model', '')); updateChatActions();
       apiAddress = '';
       catalogLoaded = false;
       updateSetupCommand();
@@ -745,14 +923,17 @@
         const data = await response.json();
         if (currentGeneration !== generation) return;
         render(data.components);
-        document.querySelector('#header-component-count').textContent = `${data.components.length} component${data.components.length === 1 ? '' : 's'}`;
+        try { await loadModels(); }
+        catch (error) { chatStatus.textContent = error.message; }
+        const componentCount = document.querySelector('#header-component-count');
+        componentCount.textContent = String(data.components.length);
+        componentCount.setAttribute('aria-label', `${data.components.length} connected component${data.components.length === 1 ? '' : 's'}`);
         status(`Updated ${new Date().toLocaleTimeString()}`);
         await loadHistory();
         await loadComponents();
         if (!catalogLoaded) await loadSetup();
-        await loadModels();
         const savedConversation = localStorage.getItem('llm-motherboard-active-conversation');
-        if (savedConversation && conversations.some(item => item.id === savedConversation)) await showConversation(savedConversation);
+        if (savedConversation && savedConversation !== activeConversation && conversations.some(item => item.id === savedConversation)) await showConversation(savedConversation);
       } catch (error) {
         if (currentGeneration === generation) status(`Unable to refresh motherboard. ${error.message}`, true);
       } finally {
@@ -782,10 +963,14 @@
     connectVSCodeButton.addEventListener('click', connectVSCode);
     document.querySelector('#new-chat').addEventListener('click', () => newChat().catch(error => document.querySelector('#chat-status').textContent = error.message));
     chatModel.addEventListener('change', () => { if (activeConversation) saveChatSettings().catch(error => chatStatus.textContent = error.message); });
+    document.querySelector('#chat-input').addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        document.querySelector('#chat-form').requestSubmit();
+      }
+    });
     document.querySelector('#chat-form').addEventListener('submit', sendChat);
-    document.querySelector('#save-chat').addEventListener('click', () => updateConversation().catch(error => chatStatus.textContent = error.message));
-    document.querySelector('#clear-chat').addEventListener('click', () => clearConversation().catch(error => chatStatus.textContent = error.message));
-    document.querySelector('#delete-chat').addEventListener('click', () => deleteConversation().catch(error => chatStatus.textContent = error.message));
+    document.querySelector('#edit-chat-title').addEventListener('click', editConversationTitle);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         revealKey.checked = false;

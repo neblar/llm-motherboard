@@ -50,7 +50,9 @@ class Component:
         }
 
     def submit(self, job: Job) -> Job:
-        if job.kind not in self.allow and not (job.kind == "list" and "read" in self.allow):
+        if job.kind not in self.allow and not (
+            job.kind == "list" and "read" in self.allow
+        ):
             raise ComponentError(
                 403, f"component {self.name} does not allow {job.kind}"
             )
@@ -103,9 +105,12 @@ class ComponentRegistry:
     def __init__(self, stale_after_seconds: float) -> None:
         self.__stale_after = stale_after_seconds
         self.__components: dict[str, Component] = {}
+        self.__revoked: dict[str, Component] = {}
         self.__lock = threading.Lock()
 
-    def register(self, name: str, root: str, allow: set[str]) -> Component:
+    def register(
+        self, name: str, root: str, allow: set[str], replace_token: str = ""
+    ) -> Component:
         if not self.__NAME.match(name):
             raise ComponentError(400, "component name must match [A-Za-z0-9._-]{1,64}")
         unknown = allow - set(Component.KINDS)
@@ -113,9 +118,19 @@ class ComponentRegistry:
             raise ComponentError(400, f"allow must be a subset of {Component.KINDS}")
         with self.__lock:
             self.__drop_stale()
-            if name in self.__components:
-                raise ComponentError(409, f"component {name} is already connected")
+            existing = self.__components.get(name)
+            if existing is not None:
+                if replace_token and secrets.compare_digest(
+                    existing.token, replace_token
+                ):
+                    del self.__components[name]
+                    existing.revoke()
+                else:
+                    raise ComponentError(
+                        409, f"component {name} is already connected"
+                    )
             component = Component(name, root, allow)
+            self.__revoked.pop(name, None)
             self.__components[name] = component
             return component
 
@@ -128,7 +143,11 @@ class ComponentRegistry:
         return component
 
     def authenticate(self, name: str, token: str) -> Component:
-        component = self.get(name)
+        with self.__lock:
+            self.__drop_stale()
+            component = self.__components.get(name) or self.__revoked.get(name)
+        if component is None:
+            raise ComponentError(404, f"component {name} is not connected")
         if not secrets.compare_digest(component.token, token):
             raise ComponentError(401, "invalid component token")
         return component
@@ -136,9 +155,16 @@ class ComponentRegistry:
     def remove(self, name: str) -> None:
         with self.__lock:
             component = self.__components.pop(name, None)
+            if component is not None:
+                self.__revoked[name] = component
         if component is None:
             raise ComponentError(404, f"component {name} is not connected")
         component.revoke()
+
+    def acknowledge_revocation(self, name: str, component: Component) -> None:
+        with self.__lock:
+            if self.__revoked.get(name) is component:
+                del self.__revoked[name]
 
     def list(self) -> list[dict[str, object]]:
         with self.__lock:

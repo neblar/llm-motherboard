@@ -81,6 +81,10 @@ Optional flags (`... | bash -s -- --name api --read-only`):
 
 Press Ctrl-C to unplug.
 
+The connector keeps running through temporary motherboard outages and
+re-registers automatically if the motherboard restarts. A component explicitly
+disconnected from the dashboard or API still exits and must be started again.
+
 Connected components are controlled with the client API key:
 
 | Request | Action |

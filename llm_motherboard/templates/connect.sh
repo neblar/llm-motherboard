@@ -29,13 +29,38 @@ unplug() {
 trap unplug EXIT
 trap 'exit 130' INT TERM
 
-token="$(curl -fsS -X POST \
-  -H "Authorization: Bearer $api_key" \
-  -H "X-Component-Name: $name" \
-  -H "X-Component-Root: $root" \
-  -H "X-Component-Allow: $allow" \
-  "$hub/components")"
-echo "Plugged $root into the motherboard as '$name' (allows: $allow). Press Ctrl-C to unplug."
+register_component() {
+  local code previous_token
+  previous_token="$token"
+  token=""
+  while [ -z "$token" ]; do
+    code="$(curl -sS -o "$work/register-response" -w '%{http_code}' -X POST \
+      -H "Authorization: Bearer $api_key" \
+      -H "X-Component-Name: $name" \
+      -H "X-Component-Root: $root" \
+      -H "X-Component-Allow: $allow" \
+      -H "X-Component-Previous-Token: $previous_token" \
+      "$hub/components" 2>/dev/null || echo 000)"
+    case "$code" in
+      201)
+        token="$(cat "$work/register-response")"
+        echo "Connected $root to the motherboard as '$name' (allows: $allow)."
+        ;;
+      409)
+        echo "Component '$name' is already registered; retrying shortly." >&2
+        sleep 3
+        ;;
+      400 | 401 | 403)
+        echo "Motherboard rejected component '$name' (HTTP $code). Check its name, permissions, and API key." >&2
+        exit 1
+        ;;
+      *)
+        echo "Motherboard unavailable (HTTP $code); reconnecting shortly." >&2
+        sleep 3
+        ;;
+    esac
+  done
+}
 
 header() {
   grep -i "^$1:" "$work/headers" | head -n 1 | cut -d' ' -f2- | tr -d '\r' || true
@@ -103,7 +128,7 @@ run_job() {
       ;;
     list)
       path="$(resolve_workspace_path "$(header X-Job-Path)")" || { echo "Path escapes the connected workspace" > "$work/output"; report "$id" 126; return; }
-      find "$path" -maxdepth 2 -type f -print 2> "$work/error" | head -200 > "$work/output" || { status=$?; mv "$work/error" "$work/output"; }
+      find "$path" -maxdepth 2 -type f -print 2> "$work/error" | awk 'NR <= 200' > "$work/output" || { status=$?; mv "$work/error" "$work/output"; }
       ;;
     write)
       { mkdir -p -- "$(dirname -- "$path")" && cp -- "$work/body" "$path"; } > "$work/output" 2>&1 || status=$?
@@ -117,6 +142,9 @@ run_job() {
   report "$id" "$status"
 }
 
+register_component
+echo "Press Ctrl-C to unplug."
+
 while true; do
   code="$(curl -sS -o "$work/body" -D "$work/headers" -w '%{http_code}' \
     -H "Authorization: Bearer $token" \
@@ -124,7 +152,16 @@ while true; do
   case "$code" in
     200) run_job ;;
     204) ;;
-    401 | 404 | 410) token=""; echo "The motherboard disconnected $name." >&2; exit 1 ;;
+    404)
+      token=""
+      echo "Registration for '$name' was lost (HTTP $code); reconnecting." >&2
+      register_component
+      ;;
+    401 | 410)
+      token=""
+      echo "The motherboard disconnected '$name' (HTTP $code)." >&2
+      exit 1
+      ;;
     *) sleep 2 ;;
   esac
 done
