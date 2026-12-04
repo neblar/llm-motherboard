@@ -568,7 +568,7 @@ class TestComponentHub:
         finally:
             hub.stop()
 
-    def test_chat_command_waits_for_explicit_approval(self) -> None:
+    def test_chat_command_runs_without_hub_approval(self) -> None:
         class ExecComponent:
             allow = {"exec"}
 
@@ -614,104 +614,19 @@ class TestComponentHub:
                 ]
             )
             hub._ComponentHub__stream_completion = lambda *_args: next(calls)  # type: ignore[method-assign]
-            completed: list[dict[str, Any]] = []
-
-            def run_completion() -> None:
-                completed.append(hub.complete_chat("client-key", conversation["id"]))
-
-            worker = threading.Thread(target=run_completion)
-            worker.start()
-            pending: dict[str, Any] | None = None
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                messages = hub.history.get(conversation["id"])["messages"]
-                pending = next(
-                    (
-                        json.loads(item["content"])
-                        for item in messages
-                        if item["role"] == "tool"
-                        and json.loads(item["content"]).get("status")
-                        == "approval_pending"
-                    ),
-                    None,
-                )
-                if pending:
-                    break
-                time.sleep(0.01)
-            assert pending is not None
-            assert pending["arguments"]["command"] == "date"
-            assert not completed
-            approval_path = (
-                f"/history/{conversation['id']}/approvals/"
-                f"{pending['arguments']['approval_id']}"
-            )
-            assert (
-                self.__call(hub, "POST", approval_path, b'{"approved":true}', key=None)[
-                    0
-                ]
-                == 401
-            )
-            assert (
-                self.__call(
-                    hub,
-                    "POST",
-                    f"/history/another-conversation/approvals/{pending['arguments']['approval_id']}",
-                    b'{"approved":true}',
-                )[0]
-                == 404
-            )
-            status, body = self.__call(
-                hub,
-                "POST",
-                approval_path,
-                b'{"approved":true}',
-            )
-            assert status == 200
-            worker.join(timeout=5)
-            assert not worker.is_alive()
-            assert (
-                completed[0]["messages"][-1]["content"]
-                == "The component date is Thu Dec 4."
-            )
+            result = hub.complete_chat("client-key", conversation["id"])
+            assert result["messages"][-1]["content"] == "The component date is Thu Dec 4."
+            activity = [
+                json.loads(item["content"])
+                for item in result["messages"]
+                if item["role"] == "tool"
+            ]
+            assert [item["status"] for item in activity] == ["running", "complete"]
+            assert "approval_id" not in activity[-1]["arguments"]
         finally:
             hub.stop()
 
-    def test_denied_chat_command_never_reaches_component(self) -> None:
-        class ExecComponent:
-            allow = {"exec"}
-
-            def submit(self, _job: Any) -> Any:
-                pytest.fail("a denied command must not be submitted")
-
-        hub = self.__start_hub()
-        try:
-            conversation = hub.history.create("Chat", "agent", "model-x")
-            hub.history.append(conversation["id"], [("user", "What time is it?")])
-            hub.registry.get = lambda _name: ExecComponent()  # type: ignore[method-assign]
-            hub._ComponentHub__request_tool_approval = lambda *_args: "approval-id"  # type: ignore[method-assign]
-            hub._ComponentHub__wait_tool_approval = lambda _approval_id: False  # type: ignore[method-assign]
-            hub._ComponentHub__run_agent_tools(
-                conversation["id"],
-                [
-                    {
-                        "id": "call-date-denied",
-                        "function": {
-                            "name": "component_exec",
-                            "arguments": '{"component":"exec-box","command":"date"}',
-                        },
-                    }
-                ],
-                [],
-            )
-            activity = json.loads(
-                hub.history.get(conversation["id"])["messages"][-1]["content"]
-            )
-            assert activity["status"] == "error"
-            assert "user denied" in activity["result"]
-        finally:
-            hub.stop()
-
-    def test_auto_approve_runs_exact_diagnostic_when_enabled(self) -> None:
+    def test_exec_tool_forwards_any_command_to_component(self) -> None:
         class ExecComponent:
             allow = {"exec"}
 
@@ -731,49 +646,13 @@ class TestComponentHub:
         component = ExecComponent()
         try:
             hub.registry.get = lambda _name: component  # type: ignore[method-assign]
-            hub._ComponentHub__request_tool_approval = lambda *_args: pytest.fail(  # type: ignore[method-assign]
-                "the exact date diagnostic should auto-approve when enabled"
-            )
-            hub._ComponentHub__run_agent_tools(
-                "conversation",
-                [
-                    {
-                        "id": "call-date",
-                        "function": {
-                            "name": "component_exec",
-                            "arguments": '{"component":"workspace","command":"date"}',
-                        },
-                    }
-                ],
-                [],
-                auto_approve_commands=True,
-            )
-            assert component.commands == [b"date"]
-        finally:
-            hub.stop()
-
-    def test_auto_approve_off_or_non_diagnostic_still_prompts(self) -> None:
-        class ExecComponent:
-            allow = {"exec"}
-
-            def submit(self, _job: Any) -> Any:
-                pytest.fail("a command must not run without an approval")
-
-        hub = self.__start_hub()
-        requested: list[str] = []
-        try:
-            hub.registry.get = lambda _name: ExecComponent()  # type: ignore[method-assign]
-            hub._ComponentHub__request_tool_approval = lambda _conversation, _component, command: requested.append(command) or "approval-id"  # type: ignore[method-assign]
-            hub._ComponentHub__wait_tool_approval = lambda _approval_id: False  # type: ignore[method-assign]
-            for command, auto_approve in [
-                ("pwd", False),
-                ("rm -rf build/output", True),
-            ]:
+            conversation = hub.history.create("Chat", "agent", "model-x")
+            for index, command in enumerate(["date", "pwd", "rm -rf build/output"]):
                 hub._ComponentHub__run_agent_tools(
-                    "conversation",
+                    conversation["id"],
                     [
                         {
-                            "id": f"call-{len(requested)}",
+                            "id": f"call-{index}",
                             "function": {
                                 "name": "component_exec",
                                 "arguments": json.dumps(
@@ -783,9 +662,8 @@ class TestComponentHub:
                         }
                     ],
                     [],
-                    auto_approve_commands=auto_approve,
                 )
-            assert requested == ["pwd", "rm -rf build/output"]
+            assert component.commands == [b"date", b"pwd", b"rm -rf build/output"]
         finally:
             hub.stop()
 

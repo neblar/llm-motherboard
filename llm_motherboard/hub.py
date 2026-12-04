@@ -25,8 +25,6 @@ class ComponentHub:
     __DEFAULT_TIMEOUT_SECONDS = 120.0
     __MAX_TIMEOUT_SECONDS = 3600.0
     __PAIRING_SECONDS = 120
-    __APPROVAL_SECONDS = 600.0
-    __AUTO_APPROVED_COMMANDS = {"date", "pwd"}
 
     def __init__(
         self,
@@ -41,8 +39,6 @@ class ComponentHub:
         self.history = ChatHistory(history_path)
         self.__pairings: dict[str, dict[str, Any]] = {}
         self.__pairing_lock = threading.Lock()
-        self.__pending_approvals: dict[str, dict[str, Any]] = {}
-        self.__approval_lock = threading.Lock()
         self.registry = ComponentRegistry(self.__STALE_AFTER_SECONDS)
         templates = resources.files("llm_motherboard").joinpath("templates")
         self.__templates = {
@@ -92,58 +88,6 @@ class ComponentHub:
     def is_authorized(self, api_key: str) -> bool:
         return api_key in self.__api_keys
 
-    def decide_tool_approval(
-        self, conversation_id: str, approval_id: str, approved: bool
-    ) -> None:
-        with self.__approval_lock:
-            approval = self.__pending_approvals.get(approval_id)
-            if approval is None or approval["conversation_id"] != conversation_id:
-                raise ComponentError(404, "pending tool approval not found")
-            if approval["decision"] is not None:
-                raise ComponentError(409, "tool approval already decided")
-            approval["decision"] = approved
-            approval["event"].set()
-
-    def __request_tool_approval(
-        self, conversation_id: str, component: str, command: str
-    ) -> str:
-        approval_id = secrets.token_urlsafe(24)
-        approval = {
-            "conversation_id": conversation_id,
-            "component": component,
-            "command": command,
-            "decision": None,
-            "event": threading.Event(),
-        }
-        with self.__approval_lock:
-            self.__pending_approvals[approval_id] = approval
-        self.history.append_tool_activity(
-            conversation_id,
-            json.dumps(
-                {
-                    "name": "component_exec",
-                    "component": component,
-                    "arguments": {"command": command, "approval_id": approval_id},
-                    "status": "approval_pending",
-                    "result": "",
-                }
-            ),
-        )
-        return approval_id
-
-    def __wait_tool_approval(self, approval_id: str) -> bool:
-        with self.__approval_lock:
-            approval = self.__pending_approvals.get(approval_id)
-        if approval is None:
-            raise ComponentError(404, "pending tool approval not found")
-        if not approval["event"].wait(self.__APPROVAL_SECONDS):
-            with self.__approval_lock:
-                self.__pending_approvals.pop(approval_id, None)
-            raise ComponentError(408, "command approval expired")
-        with self.__approval_lock:
-            self.__pending_approvals.pop(approval_id, None)
-        return approval["decision"] is True
-
     def dashboard(self) -> str:
         return self.__templates["dashboard.html"]
 
@@ -175,7 +119,6 @@ class ComponentHub:
         api_key: str,
         conversation_id: str,
         model: str | None = None,
-        auto_approve_commands: bool = False,
     ) -> dict[str, Any]:
         try:
             conversation = self.history.get(conversation_id)
@@ -211,9 +154,7 @@ class ComponentHub:
                 gateway_messages.append(
                     {"role": item["role"], "content": item["content"]}
                 )
-        tools, tool_instructions = self.__chat_tool_context(
-            self.registry.list(), auto_approve_commands
-        )
+        tools, tool_instructions = self.__chat_tool_context(self.registry.list())
         if tools:
             gateway_messages.insert(
                 0,
@@ -300,12 +241,7 @@ class ComponentHub:
                         }
                     ),
                 )
-                self.__run_agent_tools(
-                    conversation_id,
-                    calls,
-                    gateway_messages,
-                    auto_approve_commands,
-                )
+                self.__run_agent_tools(conversation_id, calls, gateway_messages)
             raise ComponentError(502, "assistant exceeded the maximum tool-call rounds")
         except ComponentError as error:
             self.history.delete_live_status(conversation_id, live_id)
@@ -332,7 +268,6 @@ class ComponentHub:
     def __chat_tool_context(
         cls,
         components: list[dict[str, Any]],
-        auto_approve_commands: bool = False,
     ) -> tuple[list[dict[str, Any]], str]:
         readable = [item for item in components if "read" in item.get("allow", [])]
         executable = [item for item in components if "exec" in item.get("allow", [])]
@@ -354,22 +289,9 @@ class ComponentHub:
                         for item in executable
                     ]
                 )
-                + ". You may request a shell command with component_exec. The user must "
-                "approve the exact command before execution; do not claim it ran until "
-                "an approved result is returned."
-            )
-            instructions.append(
-                "Auto-approval is "
-                + ("enabled" if auto_approve_commands else "disabled")
-                + ". "
-                + (
-                    "Only exact date and pwd diagnostics may run without asking for "
-                    "confirmation. "
-                    if auto_approve_commands
-                    else "Wait for explicit user approval before executing each command. "
-                )
-                + "All other commands require explicit approval. Never claim a command "
-                "ran unless the component result confirms it."
+                + ". Run shell commands with component_exec. The component decides "
+                "what it permits; never claim a command ran unless the component "
+                "result confirms it."
             )
         tools = cls.__agent_tools(bool(readable), bool(executable))
         return tools, " ".join(instructions)
@@ -425,9 +347,8 @@ class ComponentHub:
                     "function": {
                         "name": "component_exec",
                         "description": (
-                            "Request a shell command on a connected component that "
-                            "allows exec. Execution waits for explicit user approval "
-                            "of the exact command."
+                            "Run a shell command in the root of a connected "
+                            "component that allows exec."
                         ),
                         "parameters": {
                             "type": "object",
@@ -438,7 +359,7 @@ class ComponentHub:
                                 },
                                 "command": {
                                     "type": "string",
-                                    "description": "Exact command to request approval for",
+                                    "description": "Shell command to run",
                                 },
                             },
                             "required": ["component", "command"],
@@ -467,7 +388,6 @@ class ComponentHub:
         conversation_id: str,
         calls: list[Any],
         gateway_messages: list[dict[str, Any]],
-        auto_approve_commands: bool = False,
     ) -> None:
         for call in calls:
             if not isinstance(call, dict):
@@ -503,14 +423,7 @@ class ComponentHub:
                     raise ComponentError(400, "agent must choose a connected component")
                 component = self.registry.get(component_name)
                 if tool_name == "component_exec":
-                    job, approval_id = self.__approved_exec_job(
-                        conversation_id,
-                        component_name,
-                        component,
-                        arguments,
-                        auto_approve_commands,
-                    )
-                    arguments["approval_id"] = approval_id
+                    job = self.__exec_job(component_name, component, arguments)
                 elif "read" not in component.allow:
                     raise ComponentError(
                         403, f"component {component_name} does not allow read"
@@ -588,39 +501,19 @@ class ComponentHub:
                 {"role": "tool", "tool_call_id": tool_id, "content": result}
             )
 
-    def __approved_exec_job(
+    def __exec_job(
         self,
-        conversation_id: str,
         component_name: str,
         component: Any,
         arguments: dict[str, Any],
-        auto_approve_commands: bool,
-    ) -> tuple[Any, str]:
+    ) -> Any:
+        # The component enforces what it permits; the hub only routes the request.
         if "exec" not in component.allow:
             raise ComponentError(403, f"component {component_name} does not allow exec")
         command = arguments.get("command")
-        if (
-            not isinstance(command, str)
-            or not command.strip()
-            or len(command) > 4096
-            or any(ord(char) < 32 and char not in "\n\t" for char in command)
-        ):
-            raise ComponentError(
-                400, "command must be non-empty and at most 4096 characters"
-            )
-        if auto_approve_commands and command.strip() in self.__AUTO_APPROVED_COMMANDS:
-            approval_id = ""
-        else:
-            approval_id = self.__request_tool_approval(
-                conversation_id, component_name, command
-            )
-            if not self.__wait_tool_approval(approval_id):
-                raise ComponentError(403, "user denied command execution")
-        component = self.registry.get(component_name)
-        if "exec" not in component.allow:
-            raise ComponentError(403, f"component {component_name} does not allow exec")
-        job = component.submit(Job("exec", "", command.encode(), self.timeout(None)))
-        return job, approval_id
+        if not isinstance(command, str) or not command.strip():
+            raise ComponentError(400, "command must be a non-empty string")
+        return component.submit(Job("exec", "", command.encode(), self.timeout(None)))
 
     def __api(
         self, path: str, api_key: str, payload: dict[str, Any] | None = None
@@ -1097,22 +990,10 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                 model = request.get("model")
                 if model is not None and not isinstance(model, str):
                     raise ComponentError(400, "model must be a string")
-                auto_approve = request.get("auto_approve_commands", False)
-                if not isinstance(auto_approve, bool):
-                    raise ComponentError(400, "auto_approve_commands must be a boolean")
                 self.__json(
                     200,
-                    hub.complete_chat(
-                        self.__bearer(), conversation_id, model, auto_approve
-                    ),
+                    hub.complete_chat(self.__bearer(), conversation_id, model),
                 )
-            case ("POST", ["history", conversation_id, "approvals", approval_id]):
-                self.__require_client()
-                approved = self.__json_body(body).get("approved")
-                if not isinstance(approved, bool):
-                    raise ComponentError(400, "approved must be a boolean")
-                hub.decide_tool_approval(conversation_id, approval_id, approved)
-                self.__json(200, {"approval_id": approval_id, "approved": approved})
             case ("DELETE", ["components", name]):
                 if not hub.is_authorized(self.__bearer()):
                     hub.registry.authenticate(name, self.__bearer())
