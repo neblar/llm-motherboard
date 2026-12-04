@@ -28,7 +28,7 @@ this directory:
 npm run package
 ```
 
-The generated package is `llm-motherboard-vscode-provider-0.2.0.vsix`.
+The generated package is `llm-motherboard-vscode-provider-0.1.0.vsix`.
 
 ## Connect
 

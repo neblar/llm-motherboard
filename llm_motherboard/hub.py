@@ -2169,7 +2169,7 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                     hub.vscode_provider(),
                     {
                         "Content-Type": "application/octet-stream",
-                        "Content-Disposition": 'attachment; filename="llm-motherboard-vscode-provider-0.2.0.vsix"',
+                        "Content-Disposition": 'attachment; filename="llm-motherboard-vscode-provider-0.1.0.vsix"',
                         "Cache-Control": "no-store",
                         "X-Content-Type-Options": "nosniff",
                     },

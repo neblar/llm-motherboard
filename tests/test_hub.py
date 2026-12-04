@@ -1438,7 +1438,7 @@ class TestComponentHub:
                 manifest = json.loads(package.read("extension/package.json"))
                 icon = package.read("extension/icon.png")
                 extension_source = package.read("extension/extension.js").decode()
-            assert manifest["version"] == "0.2.0"
+            assert manifest["version"] == "0.1.0"
             # Model requests always go through the motherboard's /v1 proxy.
             assert "return hub ? `${hub}/v1`" in extension_source
             assert "motherboardEndpoint(hub, pair.address)" in extension_source

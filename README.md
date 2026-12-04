@@ -132,9 +132,8 @@ remote window when prompted. From inside containers, a `localhost` gateway
 address falls back to `host.docker.internal`.
 VS Code sees one **LLM Motherboard** provider with
 every model currently available from the gateway and routes the selected model
-through the motherboard's `/v1` proxy, so skills apply. Connections made
-with extension 0.1.x (which called the gateway port directly) are switched to
-the motherboard automatically after upgrading to 0.2.0.
+through the motherboard's `/v1` proxy, so skills apply. Connections saved with
+a gateway address are switched to the motherboard's `/v1` automatically.
 Select **Connect LLM Motherboard** once to authorize the VS Code profile. The
 app creates a short-lived, one-use pairing ticket;
 the API key is never put in the VS Code link. VS Code confirms the transfer and
