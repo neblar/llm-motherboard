@@ -114,6 +114,11 @@
     .conversation-item.active { background: #e2e7ed; color: var(--ink); }
     .conversation-select { flex: 1; min-width: 0; min-height: 32px; text-align: left; border: 0; border-radius: 7px; background: transparent; color: inherit; padding: 6px 4px 6px 10px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .conversation-select:hover { background: transparent; }
+    .conversation-group { margin: 12px 6px 4px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+    .conversation-group:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+    .conversation-select .conversation-origin { display: block; margin-top: 1px; color: var(--muted); font-size: 11px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
+    .chat-origin { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; font-weight: 400; }
+    .chat-readonly { margin: 0; padding: 10px 2px; color: var(--muted); font-size: 13px; }
     .conversation-item.active .conversation-select { font-weight: 500; }
     .conversation-delete, .icon-button { display: inline-grid; place-items: center; flex: 0 0 auto; width: 26px; min-height: 26px; margin-right: 3px; padding: 5px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); }
     .conversation-delete { opacity: 0; transition: opacity .12s; }
@@ -483,13 +488,14 @@
                 <div id="chat-list" class="chat-list"><p class="feedback">No conversations yet.</p></div>
               </aside>
               <div class="chat-main">
-                <header class="chat-header"><div class="chat-heading"><div class="chat-title"><h2 id="chat-heading">Start a conversation</h2><sup><button id="edit-chat-title" type="button" aria-label="Edit conversation name" title="Edit conversation name" hidden><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg></button></sup></div></div></header>
+                <header class="chat-header"><div class="chat-heading"><div class="chat-title"><h2 id="chat-heading">Start a conversation</h2><sup><button id="edit-chat-title" type="button" aria-label="Edit conversation name" title="Edit conversation name" hidden><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg></button></sup></div><span id="chat-origin" class="chat-origin" hidden></span></div></header>
                 <div id="chat-messages" class="chat-log empty" aria-live="polite"></div>
                 <div class="chat-compose">
                   <form id="chat-form" hidden>
                     <label class="sr-only" for="chat-input">Message</label>
                     <div class="message-composer"><textarea id="chat-input" required rows="1" placeholder="Ask about your components, or have them run something…"></textarea><div class="composer-toolbar"><div class="chat-settings"><select id="chat-model" aria-label="Model"><option value="">Select a model</option></select></div><span class="composer-keys" aria-hidden="true"><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line</span><button class="primary" type="submit" aria-label="Send message" title="Send message"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></svg><span class="spinner" aria-hidden="true"></span></button></div></div>
                   </form>
+                  <p id="chat-readonly" class="chat-readonly" hidden></p>
                   <p id="chat-status" class="feedback" role="status" aria-live="polite"></p>
                 </div>
               </div>
@@ -755,17 +761,42 @@
       conversations = (await response.json()).conversations;
       chatList.replaceChildren();
       if (!conversations.length) { const empty = document.createElement('p'); empty.className = 'feedback'; empty.textContent = 'No conversations yet.'; chatList.append(empty); }
-      for (const conversation of conversations) {
+      // Chats started here come first; integration and agent chats follow under their own dividers.
+      const groups = [['motherboard', 'Motherboard'], ['integration', 'Integrations'], ['agent', 'Agents']];
+      for (const [source, label] of groups) {
+        const items = conversations.filter(item => (item.source || 'motherboard') === source);
+        if (!items.length) continue;
+        const heading = document.createElement('h3'); heading.className = 'conversation-group'; heading.textContent = label;
+        chatList.append(heading);
+        for (const conversation of items) renderConversationItem(conversation);
+      }
+      updateChatActions();
+    }
+
+    function conversationOrigin(conversation) {
+      if (!conversation) return '';
+      if (conversation.source === 'integration') return `Recorded from ${conversation.client || 'an API client'}`;
+      if (conversation.source === 'agent') return `Agent ${conversation.client || ''}${conversation.agent_status ? ` · ${conversation.agent_status}` : ''}`;
+      return '';
+    }
+
+    function renderConversationItem(conversation) {
+      {
         const item = document.createElement('div'); item.className = 'conversation-item'; item.classList.toggle('active', conversation.id === activeConversation);
         const select = document.createElement('button'); select.type = 'button'; select.className = 'conversation-select'; select.textContent = conversation.title;
+        if (conversation.source === 'integration' || conversation.source === 'agent') {
+          const origin = document.createElement('span'); origin.className = 'conversation-origin';
+          origin.textContent = conversation.source === 'agent' ? (conversation.agent_status || 'agent') : `${conversation.client || 'API client'} · ${relativeTime(conversation.updated_at)}`;
+          select.append(origin);
+        }
         select.setAttribute('aria-current', conversation.id === activeConversation ? 'true' : 'false');
         select.addEventListener('click', () => showConversation(conversation.id).catch(error => chatStatus.textContent = error.message));
+        if (conversation.source === 'agent') { item.append(select); chatList.append(item); return; }
         const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'conversation-delete danger'; remove.setAttribute('aria-label', `Delete ${conversation.title}`); remove.title = 'Delete conversation';
         remove.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg>';
         remove.addEventListener('click', event => { event.stopPropagation(); deleteConversation(conversation.id, conversation.title).catch(error => chatStatus.textContent = error.message); });
         item.append(select, remove); chatList.append(item);
       }
-      updateChatActions();
     }
 
     async function loadComponents() {
@@ -781,9 +812,19 @@
     }
 
     function updateChatActions() {
+      const conversation = conversations.find(item => item.id === activeConversation);
+      const readonly = Boolean(conversation && conversation.source && conversation.source !== 'motherboard');
       const enabled = Boolean(apiKey && activeConversation);
-      document.querySelector('#edit-chat-title').hidden = !enabled;
-      document.querySelector('#chat-form').hidden = !apiKey;
+      document.querySelector('#edit-chat-title').hidden = !enabled || readonly;
+      document.querySelector('#chat-form').hidden = !apiKey || readonly;
+      const note = document.querySelector('#chat-readonly');
+      note.hidden = !apiKey || !readonly;
+      note.textContent = conversation?.source === 'agent'
+        ? 'Agent transcript. Manage this run on the Agents page.'
+        : 'Recorded from a request relayed through the motherboard. Continue it in the client that started it.';
+      const origin = document.querySelector('#chat-origin');
+      origin.textContent = conversationOrigin(conversation);
+      origin.hidden = !origin.textContent;
     }
 
     async function loadModels() {
@@ -2325,7 +2366,13 @@
         componentCount.textContent = String(data.components.length);
         componentCount.setAttribute('aria-label', `${data.components.length} connected component${data.components.length === 1 ? '' : 's'}`);
         status(`Updated ${new Date().toLocaleTimeString()}`);
+        const previous = conversations.find(item => item.id === activeConversation);
         await loadHistory();
+        const current = conversations.find(item => item.id === activeConversation);
+        // Recorded and agent chats change outside this page; redraw when they do.
+        if (previous && current && current.source !== 'motherboard' && current.updated_at !== previous.updated_at) {
+          await showConversation(activeConversation).catch(() => {});
+        }
         await loadComponents();
         try { await loadSummaries(); }
         catch (error) { status(error.message, true); }

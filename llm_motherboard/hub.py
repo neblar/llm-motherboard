@@ -45,6 +45,7 @@ from llm_motherboard.integrations import (
 )
 from llm_motherboard.messageboard import MessageBoard, validate_author
 from llm_motherboard.skills import SkillStore
+from llm_motherboard import transcripts
 from llm_motherboard.summaries import SummaryStore, excerpt
 
 
@@ -1094,6 +1095,65 @@ class ComponentHub:
             raise ComponentError(502, "gateway API is unavailable") from error
         return connection, response, applied
 
+    def record_relay(
+        self,
+        path: str,
+        headers: Any,
+        body: bytes,
+        status: int,
+        response: bytes,
+        stream: bool,
+    ) -> str | None:
+        """Record a relayed model request as a conversation; never raises."""
+        endpoint = "/" + urllib.parse.urlsplit(path).path.strip("/")
+        if not transcripts.recordable(endpoint):
+            return None
+        if (headers.get("X-Motherboard-Record") or "").strip().lower() in {
+            "off",
+            "0",
+            "false",
+            "none",
+        }:
+            return None
+        try:
+            payload = json.loads(body or b"{}")
+            if not isinstance(payload, dict):
+                return None
+            sent = transcripts.parse_request(endpoint, payload)
+            if not any(role == "user" for role, _ in sent):
+                return None
+            received = transcripts.parse_response(endpoint, status, response, stream)
+            return self.history.record_external(
+                transcripts.client_of(headers),
+                transcripts.thread_of(sent),
+                transcripts.title_of(sent),
+                transcripts.model_of(endpoint, payload),
+                sent + received,
+            )
+        except Exception:  # noqa: BLE001 - recording must never break relaying
+            return None
+
+    def list_conversations(self) -> list[dict[str, Any]]:
+        """Every conversation the motherboard has seen, tagged with its origin."""
+        runs = {
+            run["conversation_id"]: run
+            for run in self.agents.list()
+            if run.get("conversation_id")
+        }
+        conversations = []
+        for item in self.history.list():
+            run = runs.get(item["id"])
+            if run is not None:
+                item = {
+                    **item,
+                    "source": "agent",
+                    "client": run["name"],
+                    "agent_id": run["id"],
+                    "agent_status": run["status"],
+                }
+            conversations.append(item)
+        return conversations
+
     def complete_chat(
         self,
         api_key: str,
@@ -1107,6 +1167,11 @@ class ComponentHub:
         if conversation_id in self.agents.conversation_ids():
             raise ComponentError(
                 409, "this conversation belongs to an agent run; use /agents"
+            )
+        if conversation.get("source") == "integration":
+            raise ComponentError(
+                409,
+                "this conversation was recorded from an integration; it is read-only",
             )
         model = model if model is not None else conversation["model"]
         if not model.strip():
@@ -2104,6 +2169,8 @@ class ComponentHubServer(ThreadingHTTPServer):
 
 
 class ComponentHubHandler(BaseHTTPRequestHandler):
+    # Responses larger than this are relayed in full but recorded truncated.
+    __RECORD_LIMIT_BYTES = 4 * 1024 * 1024
     server: ComponentHubServer
     protocol_version = "HTTP/1.1"
 
@@ -2370,12 +2437,7 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                 self.__proxy(method, body)
             case ("GET", ["history"]):
                 self.__require_client()
-                # Agent transcripts live under /agents, not in the chat list.
-                hidden = hub.agents.conversation_ids()
-                conversations = [
-                    item for item in hub.history.list() if item["id"] not in hidden
-                ]
-                self.__json(200, {"conversations": conversations})
+                self.__json(200, {"conversations": hub.list_conversations()})
             case ("GET", ["agents"]):
                 self.__require_client()
                 self.__json(200, {"agents": hub.list_agents()})
@@ -2447,6 +2509,10 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                     raise ComponentError(404, "conversation not found") from error
             case ("DELETE", ["history", conversation_id]):
                 self.__require_client()
+                if conversation_id in hub.agents.conversation_ids():
+                    raise ComponentError(
+                        409, "this conversation belongs to an agent run; use /agents"
+                    )
                 try:
                     hub.history.delete(conversation_id)
                 except KeyError as error:
@@ -2640,6 +2706,10 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
         if not hub.is_authorized(key):
             raise ComponentError(401, "a valid client API key is required")
         opt_out = (self.headers.get("X-Motherboard-Skills") or "").strip().lower()
+        # Keep a copy of the response so the conversation can be recorded.
+        captured: list[bytes] = []
+        captured_bytes = 0
+        record = method == "POST"
         connection, response, applied = hub.proxy_gateway(
             method,
             self.path,
@@ -2657,7 +2727,12 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
             length = response.getheader("Content-Length")
             event_stream = "text/event-stream" in headers.get("Content-Type", "")
             if length is not None and not event_stream:
-                self.__raw(response.status, response.read(), headers)
+                data = response.read()
+                self.__raw(response.status, data, headers)
+                if record:
+                    hub.record_relay(
+                        self.path, self.headers, body, response.status, data, False
+                    )
                 return
             self.send_response(response.status)
             for name, value in headers.items():
@@ -2671,6 +2746,9 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
             self.end_headers()
             try:
                 while chunk := response.read1(65536):
+                    if record and captured_bytes < self.__RECORD_LIMIT_BYTES:
+                        captured.append(chunk)
+                        captured_bytes += len(chunk)
                     if chunked:
                         self.wfile.write(b"%X\r\n%s\r\n" % (len(chunk), chunk))
                     else:
@@ -2679,6 +2757,15 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                 if chunked:
                     self.wfile.write(b"0\r\n\r\n")
                     self.wfile.flush()
+                if record:
+                    hub.record_relay(
+                        self.path,
+                        self.headers,
+                        body,
+                        response.status,
+                        b"".join(captured),
+                        event_stream,
+                    )
             except (OSError, http.client.HTTPException):
                 # Client went away or the gateway stream broke mid-response;
                 # headers are already sent, so just drop the connection.

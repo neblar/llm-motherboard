@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import uuid
 from typing import Any
+
+# Conversations recorded from requests relayed by the motherboard are capped.
+MAX_RECORDED_CONVERSATIONS = 500
+_COLUMNS = "id, title, mode, model, component, source, client, created_at, updated_at"
 
 
 class ChatHistory:
@@ -48,6 +53,18 @@ class ChatHistory:
                 self.__connection.execute(
                     "ALTER TABLE conversations ADD COLUMN component TEXT NOT NULL DEFAULT ''"
                 )
+            # source: motherboard (dashboard chat), agent, or integration
+            # (recorded from a client request relayed through the /v1 proxy).
+            for column, default in (
+                ("source", "motherboard"),
+                ("client", ""),
+                ("thread", ""),
+            ):
+                if column not in columns:
+                    self.__connection.execute(
+                        f"ALTER TABLE conversations ADD COLUMN {column} TEXT "
+                        f"NOT NULL DEFAULT '{default}'"
+                    )
             message_columns = {
                 row["name"]
                 for row in self.__connection.execute("PRAGMA table_info(messages)")
@@ -58,30 +75,129 @@ class ChatHistory:
                 )
 
     def create(
-        self, title: str, mode: str, model: str = "", component: str = ""
+        self,
+        title: str,
+        mode: str,
+        model: str = "",
+        component: str = "",
+        source: str = "motherboard",
+        client: str = "",
     ) -> dict[str, Any]:
         conversation_id = uuid.uuid4().hex
         with self.__lock, self.__connection:
             self.__connection.execute(
-                "INSERT INTO conversations (id, title, mode, model, component) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (conversation_id, title or "New chat", mode, model, component),
+                "INSERT INTO conversations "
+                "(id, title, mode, model, component, source, client) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    conversation_id,
+                    title or "New chat",
+                    mode,
+                    model,
+                    component,
+                    source,
+                    client,
+                ),
             )
         return self.get(conversation_id)
 
     def list(self) -> list[dict[str, Any]]:
         with self.__lock:
             rows = self.__connection.execute(
-                "SELECT id, title, mode, model, component, created_at, updated_at "
-                "FROM conversations ORDER BY updated_at DESC"
+                f"SELECT {_COLUMNS} FROM conversations ORDER BY updated_at DESC"
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def record_external(
+        self,
+        client: str,
+        thread: list[str],
+        title: str,
+        model: str,
+        messages: list[tuple[str, str]],
+        limit: int = MAX_RECORDED_CONVERSATIONS,
+    ) -> str:
+        """Store the transcript of one relayed request; returns its conversation.
+
+        Clients resend the whole conversation on every request, so the request
+        continues the conversation from the same client whose recorded user
+        messages (``thread``, a list of hashes) are the longest prefix of this
+        one's; its transcript is replaced by this request's. Otherwise a new
+        conversation starts. Only the newest ``limit`` recorded ones are kept.
+        """
+        with self.__lock, self.__connection:
+            best, best_length = None, 0
+            if thread:
+                rows = self.__connection.execute(
+                    "SELECT id, thread FROM conversations WHERE source = "
+                    "'integration' AND client = ? AND thread != '' "
+                    "ORDER BY updated_at DESC LIMIT 200",
+                    (client,),
+                ).fetchall()
+                for row in rows:
+                    try:
+                        stored = json.loads(row["thread"])
+                    except ValueError:
+                        continue
+                    if (
+                        isinstance(stored, list)
+                        and best_length < len(stored) <= len(thread)
+                        and thread[: len(stored)] == stored
+                    ):
+                        best, best_length = row["id"], len(stored)
+            if best is None:
+                best = uuid.uuid4().hex
+                self.__connection.execute(
+                    "INSERT INTO conversations (id, title, mode, model, "
+                    "component, source, client, thread) "
+                    "VALUES (?, ?, 'chat', ?, '', 'integration', ?, ?)",
+                    (
+                        best,
+                        title or "Untitled request",
+                        model,
+                        client,
+                        json.dumps(thread),
+                    ),
+                )
+            else:
+                self.__connection.execute(
+                    "UPDATE conversations SET title = ?, model = ?, thread = ?, "
+                    "updated_at = unixepoch('now') WHERE id = ?",
+                    (title or "Untitled request", model, json.dumps(thread), best),
+                )
+                self.__connection.execute(
+                    "DELETE FROM messages WHERE conversation_id = ?", (best,)
+                )
+            self.__connection.executemany(
+                "INSERT INTO messages (conversation_id, role, content, model) "
+                "VALUES (?, ?, ?, ?)",
+                [
+                    (best, role, content, model if role == "assistant" else "")
+                    for role, content in messages
+                ],
+            )
+            stale = [
+                row["id"]
+                for row in self.__connection.execute(
+                    "SELECT id FROM conversations WHERE source = 'integration' "
+                    "ORDER BY updated_at DESC, rowid DESC LIMIT -1 OFFSET ?",
+                    (limit,),
+                ).fetchall()
+            ]
+            for conversation_id in stale:
+                self.__connection.execute(
+                    "DELETE FROM messages WHERE conversation_id = ?",
+                    (conversation_id,),
+                )
+                self.__connection.execute(
+                    "DELETE FROM conversations WHERE id = ?", (conversation_id,)
+                )
+        return best
 
     def get(self, conversation_id: str) -> dict[str, Any]:
         with self.__lock:
             row = self.__connection.execute(
-                "SELECT id, title, mode, model, component, created_at, updated_at "
-                "FROM conversations WHERE id = ?",
+                f"SELECT {_COLUMNS} FROM conversations WHERE id = ?",
                 (conversation_id,),
             ).fetchone()
             if row is None:
@@ -238,6 +354,10 @@ class ChatHistory:
             )
             if result.rowcount == 0:
                 raise KeyError(conversation_id)
+            # Foreign keys are not enforced, so remove the messages explicitly.
+            self.__connection.execute(
+                "DELETE FROM messages WHERE conversation_id = ?", (conversation_id,)
+            )
 
     def clear(self, conversation_id: str) -> dict[str, Any]:
         with self.__lock, self.__connection:

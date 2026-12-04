@@ -234,6 +234,25 @@ components:
   summary-interval: 300              # seconds between scheduler runs; default 0 (off)
 ```
 
+### Conversation tracking
+
+Every model conversation that goes through the motherboard is listed on the
+dashboard's **Chat** page, grouped under dividers by origin:
+
+- **Motherboard** – chats started on the dashboard (editable).
+- **Integrations** – recorded from requests relayed by the `/v1` and `/v1beta`
+  proxy (OpenAI chat completions and Responses, Anthropic messages, Gemini
+  `generateContent`). Each shows the client it came from: the
+  `X-Motherboard-Client` header (the VS Code extension sends `VS Code`),
+  otherwise the `User-Agent`. Clients resend the whole conversation on every
+  request, so follow-up requests update the same entry.
+- **Agents** – transcripts of agent runs (managed on the **Agents** page).
+
+Recorded and agent conversations are read-only. Only the newest 500 recorded
+conversations are kept; send `X-Motherboard-Record: off` to skip recording a
+request. `GET /history` returns each conversation's `source` (`motherboard`,
+`integration` or `agent`) and `client`.
+
 ### Skills
 
 Skills are reusable Markdown instructions stored in the motherboard's history

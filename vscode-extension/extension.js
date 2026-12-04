@@ -88,6 +88,7 @@ class MotherboardProvider {
           Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',
+          'X-Motherboard-Client': 'VS Code',
         },
         body: JSON.stringify(payload),
         signal: controller.signal,

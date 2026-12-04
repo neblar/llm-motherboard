@@ -335,6 +335,76 @@ class TestSharedSkills:
             finally:
                 hub.stop()
 
+    def test_proxied_chats_are_recorded_and_listed_by_origin(self) -> None:
+        with FakeGatewayServer() as gateway:
+            hub = _start_hub(gateway.port)
+            try:
+                own = json.loads(_call(hub, "POST", "/history", b'{"title":"Mine"}')[1])
+                request = {
+                    "model": "gw-model",
+                    "messages": [{"role": "user", "content": "Hi from VS Code"}],
+                }
+                status, _ = _call(
+                    hub,
+                    "POST",
+                    "/v1/chat/completions",
+                    json.dumps(request).encode(),
+                    headers={"X-Motherboard-Client": "VS Code"},
+                )
+                assert status == 200
+                # Streamed follow-up continues the same recorded conversation.
+                request["messages"] += [
+                    {"role": "assistant", "content": "proxied"},
+                    {"role": "user", "content": "And again"},
+                ]
+                request["stream"] = True
+                gateway.release_stream.set()
+                status, _ = _call(
+                    hub,
+                    "POST",
+                    "/v1/chat/completions",
+                    json.dumps(request).encode(),
+                    headers={"X-Motherboard-Client": "VS Code"},
+                )
+                assert status == 200
+                # Opting out of recording leaves no trace.
+                _call(
+                    hub,
+                    "POST",
+                    "/v1/chat/completions",
+                    json.dumps(
+                        {"model": "m", "messages": [{"role": "user", "content": "x"}]}
+                    ).encode(),
+                    headers={"X-Motherboard-Record": "off"},
+                )
+                listed = json.loads(_call(hub, "GET", "/history")[1])["conversations"]
+                recorded = [item for item in listed if item["source"] == "integration"]
+                assert len(recorded) == 1
+                assert recorded[0]["client"] == "VS Code"
+                assert recorded[0]["title"] == "Hi from VS Code"
+                assert recorded[0]["model"] == "gw-model"
+                assert {item["id"]: item["source"] for item in listed}[own["id"]] == (
+                    "motherboard"
+                )
+                transcript = json.loads(
+                    _call(hub, "GET", f"/history/{recorded[0]['id']}")[1]
+                )
+                assert [m["role"] for m in transcript["messages"]] == [
+                    "user",
+                    "assistant",
+                    "user",
+                    "assistant",
+                ]
+                assert transcript["messages"][-1]["content"] == "Hello!"
+                # Recorded chats are read-only but can be deleted.
+                assert (
+                    _call(hub, "POST", f"/history/{recorded[0]['id']}/chat", b"{}")[0]
+                    == 409
+                )
+                assert _call(hub, "DELETE", f"/history/{recorded[0]['id']}")[0] == 204
+            finally:
+                hub.stop()
+
     def test_gemini_proxy_injects_skills_and_accepts_gemini_keys(self) -> None:
         with FakeGatewayServer() as gateway:
             hub = _start_hub(gateway.port)
@@ -2962,16 +3032,19 @@ class TestAgents:
                 names = {tool["function"]["name"] for tool in first["tools"]}
                 assert "report_progress" in names and "component_exec" not in names
                 assert {"read_file", "list_files", "board_post"} <= names
-                # Agent transcripts are not listed as chats and cannot be chatted.
+                # Agent transcripts are listed (tagged as agents) but read-only.
                 listed = json.loads(_call(hub, "GET", "/history")[1])
                 conversation_id = run["conversation_id"]
-                assert conversation_id not in {
-                    item["id"] for item in listed["conversations"]
-                }
+                entry = {item["id"]: item for item in listed["conversations"]}[
+                    conversation_id
+                ]
+                assert entry["source"] == "agent"
+                assert entry["agent_id"] == run["id"]
                 assert (
                     _call(hub, "POST", f"/history/{conversation_id}/chat", b"{}")[0]
                     == 409
                 )
+                assert _call(hub, "DELETE", f"/history/{conversation_id}")[0] == 409
                 agents = json.loads(_call(hub, "GET", "/agents")[1])["agents"]
                 assert [item["id"] for item in agents] == [run["id"]]
                 # Finished runs can be deleted together with their transcript.
