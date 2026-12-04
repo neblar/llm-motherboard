@@ -103,7 +103,15 @@ class ChatHistory:
                 raise KeyError(conversation_id)
             self.__connection.executemany(
                 "INSERT INTO messages (conversation_id, role, content, model) VALUES (?, ?, ?, ?)",
-                [(conversation_id, role, content, model if role == "assistant" else "") for role, content in messages],
+                [
+                    (
+                        conversation_id,
+                        role,
+                        content,
+                        model if role == "assistant" else "",
+                    )
+                    for role, content in messages
+                ],
             )
             self.__connection.execute(
                 "UPDATE conversations SET updated_at = unixepoch('now') WHERE id = ?",

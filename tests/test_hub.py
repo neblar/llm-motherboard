@@ -98,23 +98,46 @@ class TestComponentHub:
             assert page.index(
                 "await loadModels();", page.index("async function newChat()")
             ) < page.index("fetch('/history'", page.index("async function newChat()"))
-            assert "#chat-form { display: flex; flex: 1 1 auto; flex-direction: column; width: 100%;" in page
+            assert (
+                "#chat-form { display: flex; flex: 1 1 auto; flex-direction: column; width: 100%;"
+                in page
+            )
             assert (
                 '<h2>Conversations</h2><button id="new-chat" type="button">+ New</button>'
                 in page
             )
-            assert ".chat-message { width: fit-content; max-width: min(760px, 88%); margin: 0 0 16px;" in page
-            assert ".chat-message.assistant { margin-right: auto; margin-left: 0;" in page
-            assert ".chat-message.user { max-width: min(680px, 82%); margin-right: 0; margin-left: auto;" in page
+            assert (
+                ".chat-message { width: fit-content; max-width: min(760px, 88%); margin: 0 0 16px;"
+                in page
+            )
+            assert (
+                ".chat-message.assistant { margin-right: auto; margin-left: 0;" in page
+            )
+            assert (
+                ".chat-message.user { max-width: min(680px, 82%); margin-right: 0; margin-left: auto;"
+                in page
+            )
             assert "chat-footnote" not in page
             assert (
                 'main[data-page="chat"] > #content { display: flex; flex: 1 1 0; width: 100%; min-width: 0;'
                 in page
             )
-            assert ".message-composer textarea { display: block; flex: 1 1 auto; width: 100%;" in page
-            assert 'id="chat-input" required rows="2" placeholder="Message the motherboard… (Enter to send · Shift+Enter for a new line)"' in page
-            assert ".message-composer { display: flex; flex: 1 1 auto; flex-direction: column;" in page
-            assert "border: 0; border-radius: 0; background: #fff; box-shadow: none;" in page
+            assert (
+                ".message-composer textarea { display: block; flex: 1 1 auto; width: 100%;"
+                in page
+            )
+            assert (
+                'id="chat-input" required rows="2" placeholder="Message the motherboard… (Enter to send · Shift+Enter for a new line)"'
+                in page
+            )
+            assert (
+                ".message-composer { display: flex; flex: 1 1 auto; flex-direction: column;"
+                in page
+            )
+            assert (
+                "border: 0; border-radius: 0; background: #fff; box-shadow: none;"
+                in page
+            )
             assert 'aria-label="Send message"' in page
             assert ".composer-hint" not in page
             assert "event.key === 'Enter' && !event.shiftKey" in page

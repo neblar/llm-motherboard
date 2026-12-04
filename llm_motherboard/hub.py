@@ -306,16 +306,12 @@ class ComponentHub:
                     gateway_messages,
                     auto_approve_commands,
                 )
-            raise ComponentError(
-                502, "assistant exceeded the maximum tool-call rounds"
-            )
+            raise ComponentError(502, "assistant exceeded the maximum tool-call rounds")
         except ComponentError as error:
             self.history.delete_live_status(conversation_id, live_id)
             self.history.append_status(
                 conversation_id,
-                json.dumps(
-                    {"status": "error", "model": model, "message": str(error)}
-                ),
+                json.dumps({"status": "error", "model": model, "message": str(error)}),
             )
             raise
         except Exception:
@@ -1103,9 +1099,7 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                     raise ComponentError(400, "model must be a string")
                 auto_approve = request.get("auto_approve_commands", False)
                 if not isinstance(auto_approve, bool):
-                    raise ComponentError(
-                        400, "auto_approve_commands must be a boolean"
-                    )
+                    raise ComponentError(400, "auto_approve_commands must be a boolean")
                 self.__json(
                     200,
                     hub.complete_chat(

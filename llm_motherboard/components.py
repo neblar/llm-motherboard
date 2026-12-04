@@ -126,9 +126,7 @@ class ComponentRegistry:
                     del self.__components[name]
                     existing.revoke()
                 else:
-                    raise ComponentError(
-                        409, f"component {name} is already connected"
-                    )
+                    raise ComponentError(409, f"component {name} is already connected")
             component = Component(name, root, allow)
             self.__revoked.pop(name, None)
             self.__components[name] = component
