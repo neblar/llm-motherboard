@@ -1592,6 +1592,20 @@ class TestComponentHub:
             assert self.__call(hub, "DELETE", "/components/demo-project")[0] == 204
             assert agent.wait(timeout=40) == 1
             assert self.__call(hub, "GET", "/components")[1] == b'{"components": []}'
+            gone = json.loads(
+                self.__call(hub, "GET", "/components?disconnected=1")[1]
+            )["components"]
+            assert [(c["name"], c["connected"]) for c in gone] == [
+                ("demo-project", False)
+            ]
+            assert gone[0]["root"] == str(project)
+            assert (
+                self.__call(hub, "POST", "/components/demo-project/forget")[0] == 204
+            )
+            assert (
+                self.__call(hub, "GET", "/components?disconnected=1")[1]
+                == b'{"components": []}'
+            )
         finally:
             agent.kill()
             hub.stop()

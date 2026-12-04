@@ -73,6 +73,11 @@ class ChatHistory:
                 self.__connection.execute(
                     "ALTER TABLE messages ADD COLUMN model TEXT NOT NULL DEFAULT ''"
                 )
+            # JSON list of {name, mime_type, data_url} image attachments.
+            if "attachments" not in message_columns:
+                self.__connection.execute(
+                    "ALTER TABLE messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'"
+                )
 
     def create(
         self,
@@ -203,17 +208,30 @@ class ChatHistory:
             if row is None:
                 raise KeyError(conversation_id)
             messages = self.__connection.execute(
-                "SELECT id, role, content, model, created_at FROM messages "
-                "WHERE conversation_id = ? ORDER BY id",
+                "SELECT id, role, content, model, attachments, created_at "
+                "FROM messages WHERE conversation_id = ? ORDER BY id",
                 (conversation_id,),
             ).fetchall()
         result = dict(row)
-        result["messages"] = [dict(message) for message in messages]
+        result["messages"] = []
+        for message in messages:
+            item = dict(message)
+            try:
+                attachments = json.loads(item.pop("attachments") or "[]")
+            except ValueError:
+                attachments = []
+            if attachments:
+                item["attachments"] = attachments
+            result["messages"].append(item)
         return result
 
     def append(
-        self, conversation_id: str, messages: list[tuple[str, str]], model: str = ""
+        self,
+        conversation_id: str,
+        messages: list[tuple[str, str]] | list[tuple[str, str, list[dict[str, Any]]]],
+        model: str = "",
     ) -> None:
+        """Append (role, content) or (role, content, attachments) messages."""
         with self.__lock, self.__connection:
             if (
                 self.__connection.execute(
@@ -223,15 +241,17 @@ class ChatHistory:
             ):
                 raise KeyError(conversation_id)
             self.__connection.executemany(
-                "INSERT INTO messages (conversation_id, role, content, model) VALUES (?, ?, ?, ?)",
+                "INSERT INTO messages (conversation_id, role, content, model, "
+                "attachments) VALUES (?, ?, ?, ?, ?)",
                 [
                     (
                         conversation_id,
-                        role,
-                        content,
-                        model if role == "assistant" else "",
+                        message[0],
+                        message[1],
+                        model if message[0] == "assistant" else "",
+                        json.dumps(message[2] if len(message) > 2 else []),
                     )
-                    for role, content in messages
+                    for message in messages
                 ],
             )
             self.__connection.execute(

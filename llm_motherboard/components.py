@@ -106,6 +106,8 @@ class Component:
 
 class ComponentRegistry:
     __NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+    # How many disconnected components are remembered for the dashboard.
+    MAX_DISCONNECTED = 200
 
     def __init__(
         self,
@@ -117,6 +119,9 @@ class ComponentRegistry:
         self.__is_reserved = is_reserved
         self.__components: dict[str, Component] = {}
         self.__revoked: dict[str, Component] = {}
+        # Last known description of components that went away, so clients can
+        # show them as disconnected and offer a reconnect command.
+        self.__disconnected: dict[str, dict[str, object]] = {}
         self.__lock = threading.Lock()
 
     def register(
@@ -144,6 +149,7 @@ class ComponentRegistry:
                     raise ComponentError(409, f"component {name} is already connected")
             component = Component(name, root, allow)
             self.__revoked.pop(name, None)
+            self.__disconnected.pop(name, None)
             self.__components[name] = component
             return component
 
@@ -170,9 +176,25 @@ class ComponentRegistry:
             component = self.__components.pop(name, None)
             if component is not None:
                 self.__revoked[name] = component
+                self.__remember_disconnected(component)
         if component is None:
             raise ComponentError(404, f"component {name} is not connected")
         component.revoke()
+
+    def forget(self, name: str) -> None:
+        """Drop a disconnected component from the remembered list."""
+        with self.__lock:
+            if self.__disconnected.pop(name, None) is None:
+                raise ComponentError(404, f"component {name} is not known")
+
+    def disconnected(self) -> list[dict[str, object]]:
+        with self.__lock:
+            self.__drop_stale()
+            return [
+                dict(entry)
+                for name, entry in self.__disconnected.items()
+                if name not in self.__components
+            ]
 
     def acknowledge_revocation(self, name: str, component: Component) -> None:
         with self.__lock:
@@ -194,4 +216,13 @@ class ComponentRegistry:
         for name, component in list(self.__components.items()):
             if component.last_seen < cutoff:
                 del self.__components[name]
+                self.__remember_disconnected(component)
                 component.revoke()
+
+    def __remember_disconnected(self, component: Component) -> None:
+        entry = component.describe()
+        entry["disconnected_at"] = time.time()
+        self.__disconnected.pop(component.name, None)
+        self.__disconnected[component.name] = entry
+        while len(self.__disconnected) > self.MAX_DISCONNECTED:
+            del self.__disconnected[next(iter(self.__disconnected))]

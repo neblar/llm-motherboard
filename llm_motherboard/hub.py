@@ -87,6 +87,49 @@ def _elapsed_ms(start: float, end: float | None = None) -> int:
     return round(((time.perf_counter() if end is None else end) - start) * 1000)
 
 
+_IMAGE_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+_MAX_CHAT_ATTACHMENTS = 8
+_MAX_ATTACHMENT_DATA_URL_CHARS = 14 * 1024 * 1024  # ~10 MB of base64 image data
+
+
+def _chat_attachments(value: Any, role: str) -> list[dict[str, str]]:
+    """Validate dashboard chat image attachments (base64 data URLs)."""
+    if value is None:
+        return []
+    if role != "user":
+        raise ComponentError(400, "only user messages may have attachments")
+    if not isinstance(value, list) or len(value) > _MAX_CHAT_ATTACHMENTS:
+        raise ComponentError(
+            400, f"attachments must be a list of at most {_MAX_CHAT_ATTACHMENTS} images"
+        )
+    attachments: list[dict[str, str]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise ComponentError(400, "each attachment must be an object")
+        name = item.get("name", "image")
+        data_url = item.get("data_url")
+        if not isinstance(name, str) or not isinstance(data_url, str):
+            raise ComponentError(400, "attachment name and data_url must be strings")
+        header, separator, data = data_url.partition(",")
+        mime_type = header.removeprefix("data:").removesuffix(";base64")
+        if (
+            not separator
+            or not header.startswith("data:")
+            or not header.endswith(";base64")
+            or mime_type not in _IMAGE_MIME_TYPES
+            or not data
+        ):
+            raise ComponentError(
+                400, "attachments must be base64 PNG, JPEG, GIF, or WebP data URLs"
+            )
+        if len(data_url) > _MAX_ATTACHMENT_DATA_URL_CHARS:
+            raise ComponentError(413, f"attachment {name!r} is too large (max 10 MB)")
+        attachments.append(
+            {"name": name[:200] or "image", "mime_type": mime_type, "data_url": data_url}
+        )
+    return attachments
+
+
 @dataclass(frozen=True)
 class ToolPolicy:
     """Limits what the tools of one model loop may touch.
@@ -598,10 +641,21 @@ class ComponentHub:
             return {**payload, "instructions": merged}
         return payload
 
-    def list_components(self) -> list[dict[str, Any]]:
+    def list_components(
+        self, include_disconnected: bool = False
+    ) -> list[dict[str, Any]]:
         """Connected shell components, each with its stored summary state,
-        followed by the hub-managed integration components."""
-        components = self.registry.list()
+        followed by the hub-managed integration components. With
+        include_disconnected, shell components that went away are listed too
+        (marked connected=False) so the dashboard can offer a reconnect."""
+        components: list[dict[str, Any]] = [
+            {**item, "connected": True} for item in self.registry.list()
+        ]
+        if include_disconnected:
+            components += [
+                {**item, "connected": False}
+                for item in self.registry.disconnected()
+            ]
         stored = {item["name"]: item for item in self.summaries.list()}
         for component in components:
             summary = stored.get(str(component["name"]))
@@ -622,6 +676,7 @@ class ComponentHub:
             components.append(
                 {
                     **item,
+                    "connected": True,
                     "connected_at": item["created_at"],
                     "last_seen": None,
                     "fingerprint": "",
@@ -1614,6 +1669,17 @@ class ComponentHub:
                 messages.append(
                     {"role": "user", "content": "Component tool result:\n" + result}
                 )
+            elif item["role"] == "user" and item.get("attachments"):
+                parts: list[dict[str, Any]] = []
+                if item["content"]:
+                    parts.append({"type": "text", "text": item["content"]})
+                parts.extend(
+                    {"type": "image_url", "image_url": {"url": attachment["data_url"]}}
+                    for attachment in item["attachments"]
+                    if isinstance(attachment, dict)
+                    and isinstance(attachment.get("data_url"), str)
+                )
+                messages.append({"role": "user", "content": parts})
             else:
                 messages.append({"role": item["role"], "content": item["content"]})
         return messages
@@ -2290,7 +2356,12 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                 )
             case ("GET", ["components"]):
                 self.__require_client()
-                self.__json(200, {"components": hub.list_components()})
+                include = query.get("disconnected", [""])[0] in ("1", "true")
+                self.__json(200, {"components": hub.list_components(include)})
+            case ("POST", ["components", name, "forget"]):
+                self.__require_client()
+                hub.registry.forget(name)
+                self.__raw(204, b"")
             case ("GET", ["integrations", "components"]):
                 self.__require_client()
                 self.__json(200, {"components": hub.list_integrations()})
@@ -2537,18 +2608,28 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                     raise ComponentError(
                         400, "messages must be a list of role/content objects"
                     )
+                entries = [
+                    (
+                        item["role"],
+                        item["content"],
+                        _chat_attachments(item.get("attachments"), item["role"]),
+                    )
+                    for item in messages
+                ]
                 try:
                     existing = hub.history.get(conversation_id)
-                    hub.history.append(
-                        conversation_id,
-                        [(item["role"], item["content"]) for item in messages],
-                    )
+                    hub.history.append(conversation_id, entries)
                     if (
                         not existing["messages"]
                         and existing["title"] == "New chat"
                         and messages
                     ):
-                        first = messages[0]["content"].strip().replace("\n", " ")
+                        first = (
+                            messages[0]["content"].strip()
+                            or ", ".join(
+                                attachment["name"] for attachment in entries[0][2]
+                            )
+                        ).replace("\n", " ")
                         title = first[:52] + ("…" if len(first) > 52 else "")
                         hub.history.update(
                             conversation_id,
