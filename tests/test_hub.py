@@ -102,42 +102,27 @@ class TestComponentHub:
                 "#chat-form { display: flex; flex: 1 1 auto; flex-direction: column; width: 100%;"
                 in page
             )
-            assert (
-                '<h2>Conversations</h2><button id="new-chat" type="button">+ New</button>'
-                in page
-            )
-            assert (
-                ".chat-message { width: fit-content; max-width: min(760px, 88%); margin: 0 0 16px;"
-                in page
-            )
-            assert (
-                ".chat-message.assistant { margin-right: auto; margin-left: 0;" in page
-            )
-            assert (
-                ".chat-message.user { max-width: min(680px, 82%); margin-right: 0; margin-left: auto;"
-                in page
-            )
+            assert '<h2>Conversations</h2><button id="new-chat" type="button"' in page
+            assert "New chat</button>" in page
+            # Transcript: right-aligned user bubbles, full-width assistant turns.
+            assert ".turn-user { display: flex; justify-content: flex-end;" in page
+            assert ".chat-message.user { max-width: min(620px, 85%);" in page
+            assert ".chat-message.assistant { margin: 0 0 24px;" in page
+            assert "function renderMarkdown(source)" in page
+            assert "function createTranscript(panel, conversationId" in page
+            assert "escapeHtml(code.join('\\n'))" in page
             assert "chat-footnote" not in page
             assert (
                 'main[data-page="chat"] > #content { display: flex; flex: 1 1 0; width: 100%; min-width: 0;'
                 in page
             )
-            assert (
-                ".message-composer textarea { display: block; flex: 1 1 auto; width: 100%;"
-                in page
-            )
-            assert (
-                'id="chat-input" required rows="2" placeholder="Message the motherboard… (Enter to send · Shift+Enter for a new line)"'
-                in page
-            )
-            assert (
-                ".message-composer { display: flex; flex: 1 1 auto; flex-direction: column;"
-                in page
-            )
-            assert (
-                "border: 0; border-radius: 0; background: #fff; box-shadow: none;"
-                in page
-            )
+            # Composer: auto-growing single textarea inside a floating card.
+            assert 'id="chat-input" required rows="1"' in page
+            assert ".message-composer textarea { display: block; width: 100%;" in page
+            assert "max-height: 40vh; resize: none;" in page
+            assert ".message-composer { display: flex; flex-direction: column;" in page
+            assert "addEventListener('input', resizeChatInput)" in page
+            assert '<kbd>Enter</kbd> send' in page
             assert 'aria-label="Send message"' in page
             assert ".composer-hint" not in page
             assert "event.key === 'Enter' && !event.shiftKey" in page
@@ -148,10 +133,7 @@ class TestComponentHub:
                 ".chat-log { flex: 1 1 0; width: 100%; min-width: 0; min-height: 0;"
                 in page
             )
-            assert (
-                ".chat-compose { display: flex; flex: 0 0 clamp(170px, 24vh, 280px); flex-direction: column; width: 100%; padding: 0; border-top: 1px solid #edf0f3;"
-                in page
-            )
+            assert ".chat-compose { display: flex; flex: 0 0 auto; flex-direction: column;" in page
             assert "background: #d92d3a; color: #fff;" in page
             assert (
                 '<div class="chat-title"><h2 id="chat-heading">Start a conversation</h2><sup><button id="edit-chat-title"'
@@ -615,7 +597,9 @@ class TestComponentHub:
             )
             hub._ComponentHub__stream_completion = lambda *_args: next(calls)  # type: ignore[method-assign]
             result = hub.complete_chat("client-key", conversation["id"])
-            assert result["messages"][-1]["content"] == "The component date is Thu Dec 4."
+            assert (
+                result["messages"][-1]["content"] == "The component date is Thu Dec 4."
+            )
             activity = [
                 json.loads(item["content"])
                 for item in result["messages"]
