@@ -897,14 +897,19 @@ class TestComponentHub:
                                 "role": "user",
                                 "content": "x",
                                 "attachments": [
-                                    {"name": "a.svg", "data_url": "data:image/svg+xml;base64,AA=="}
+                                    {
+                                        "name": "a.svg",
+                                        "data_url": "data:image/svg+xml;base64,AA==",
+                                    }
                                 ],
                             }
                         ]
                     }
                 ).encode()
                 assert (
-                    self.__call(hub, "POST", f"/history/{conversation_id}/messages", bad)[0]
+                    self.__call(
+                        hub, "POST", f"/history/{conversation_id}/messages", bad
+                    )[0]
                     == 415
                 )
                 status, body = self.__call(
@@ -1022,7 +1027,9 @@ class TestComponentHub:
                     "text": "Attached file `main.py`:\n````\ndef main():\n"
                     "    print('```')\n\n````",
                 }
-                assert csv_part["text"].startswith("Attached file `data.csv`:\n```\na,b")
+                assert csv_part["text"].startswith(
+                    "Attached file `data.csv`:\n```\na,b"
+                )
             finally:
                 hub.stop()
 

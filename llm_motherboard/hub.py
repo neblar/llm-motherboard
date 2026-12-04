@@ -168,7 +168,9 @@ def _chat_attachments(value: Any, role: str) -> list[dict[str, str]]:
         if kind == "pdf":
             mime_type = "application/pdf"
         elif kind == "text" and not mime_type.startswith("text/"):
-            mime_type = mime_type if "json" in mime_type or "xml" in mime_type else "text/plain"
+            mime_type = (
+                mime_type if "json" in mime_type or "xml" in mime_type else "text/plain"
+            )
         attachments.append(
             {
                 "name": name,
