@@ -1,8 +1,8 @@
 {
   "name": "llm-motherboard-vscode-provider",
   "displayName": "LLM Motherboard",
-  "description": "Route VS Code Chat through your LLM Motherboard and browse its live gateway models.",
-  "version": "0.1.0",
+  "description": "Route VS Code Chat through your LLM Motherboard and browse its live models.",
+  "version": "0.2.0",
   "publisher": "llm-motherboard",
   "engines": {
     "vscode": "^1.101.0"

@@ -1,8 +1,9 @@
 # LLM Motherboard for VS Code
 
 This extension registers one **LLM Motherboard** provider in native VS Code
-Chat. It lists the live gateway model catalog and routes the selected model
-through the gateway. Connect the provider from the Motherboard web app.
+Chat. It lists the live model catalog and routes the selected model through
+the motherboard's `/v1` proxy, so motherboard features such as shared skills
+apply to every request. Connect the provider from the Motherboard web app.
 
 ## Install
 
@@ -27,7 +28,7 @@ this directory:
 npm run package
 ```
 
-The generated package is `llm-motherboard-vscode-provider-0.1.0.vsix`.
+The generated package is `llm-motherboard-vscode-provider-0.2.0.vsix`.
 
 ## Connect
 
@@ -40,9 +41,11 @@ request, so newly available models appear without reconnecting.
 Use the extension's **Manage My Provider** command to return to the web app.
 
 The extension supports streamed OpenAI-compatible chat completions and tool
-calls. The API address uses the dashboard hostname and configured gateway port,
-which must be reachable from the VS Code extension host. When a
-`localhost` gateway or hub address is unreachable (for example inside a dev
+calls. All requests go to the motherboard address the connection came from
+(`<hub>/v1`), which must be reachable from the VS Code extension host; the
+gateway port is never called directly. Connections saved by 0.1.x, which pointed
+at the gateway port, are switched to the motherboard automatically. When a
+`localhost` hub address is unreachable (for example inside a dev
 container), the extension retries through `host.docker.internal`; map it to
 the Docker host with `extra_hosts: ["host.docker.internal:host-gateway"]`. Use HTTPS
 when connecting over an untrusted network.
@@ -51,5 +54,5 @@ when connecting over an untrusted network.
 
 The pairing URL contains only the hub address and a short-lived one-use code,
 never the API key. The extension redeems that code with the hub, then sends the
-API key as a bearer token only to the configured model endpoint. Use HTTPS when
+API key as a bearer token only to that motherboard. Use HTTPS when
 connecting over an untrusted network.

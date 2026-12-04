@@ -34,7 +34,7 @@
     .top-nav a { padding: 9px 12px; color: var(--muted); text-decoration: none; border-radius: 8px; font-size: 14px; }
     .top-nav a:hover, .top-nav a[aria-current="page"] { color: #1558b8; background: var(--accent-soft); }
     .component-count { display: inline-grid; place-items: center; flex: 0 0 16px; width: 16px; height: 16px; margin-left: 2px; transform: translateY(-.4em); border-radius: 50%; background: #d92d3a; color: #fff; font-size: 9px; font-weight: 700; line-height: 1; }
-    main { max-width: 1600px; margin: 0 auto; padding: 20px clamp(16px, 3vw, 40px); }
+    main { box-sizing: border-box; width: 100%; min-width: 0; max-width: 1600px; margin: 0 auto; padding: 20px clamp(16px, 3vw, 40px); }
     main[data-page="chat"] { width: 100%; max-width: none; flex: 1 1 0; min-height: 0; padding: 10px 18px 14px; display: flex; flex-direction: column; }
     main[data-page="chat"] > .heading { display: none; }
     body.authenticated main[data-page="chat"] > #login, body.authenticated main[data-page="chat"] > #message { display: none; }
@@ -128,11 +128,11 @@
     #edit-chat-title svg { width: 13px; height: 13px; }
     #chat-title-input { width: min(460px, 55vw); min-height: 30px; padding: 3px 8px; font-size: 14px; font-weight: 600; }
     .chat-heading { min-width: 0; }
-    .chat-main { --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace; --column: 780px; display: flex; flex-direction: column; width: 100%; min-width: 0; min-height: 0; background: #fff; }
+    .chat-main { --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace; display: flex; flex-direction: column; width: 100%; min-width: 0; min-height: 0; background: #fff; }
     .chat-header { flex: 0 0 auto; display: flex; align-items: center; gap: 14px; min-height: 48px; padding: 8px 20px; border-bottom: 1px solid #eef1f4; }
     .chat-header h2 { flex: 1; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .chat-log { flex: 1 1 0; width: 100%; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-behavior: auto; padding: 22px 0; background: #fff; }
-    .chat-main #chat-messages { flex: 1 1 0; width: 100%; min-width: 0; min-height: 0; margin: 0; overflow-y: auto; overscroll-behavior: contain; padding: 28px max(24px, calc((100% - var(--column)) / 2)) 20px; }
+    .chat-main #chat-messages { flex: 1 1 0; width: 100%; min-width: 0; min-height: 0; margin: 0; overflow-y: auto; overscroll-behavior: contain; padding: 28px clamp(20px, 3vw, 48px) 20px; }
     .chat-main #chat-messages.empty { display: grid; place-items: center; padding: 24px; color: var(--muted); }
     .chat-empty { display: grid; justify-items: center; gap: 8px; max-width: 420px; text-align: center; }
     .chat-empty .mark { width: 32px; height: 32px; margin-bottom: 6px; }
@@ -182,6 +182,9 @@
     .step-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .step-label code { padding: 1px 5px; border-radius: 5px; background: #f0f2f5; color: var(--ink); font: 12px var(--mono); }
     .step-target { flex: 0 0 auto; color: #98a2ab; font-size: 12px; }
+    .step-duration { flex: 0 0 auto; margin-left: auto; color: #a3acb5; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+    .step-duration + .step-chevron { margin-left: 0; }
+    .chat-timing { margin: -16px 0 24px; color: #a3acb5; font-size: 11.5px; font-variant-numeric: tabular-nums; }
     .step-chevron { display: inline-grid; margin-left: auto; flex: 0 0 auto; color: #a3acb5; transition: transform .15s; }
     .step-chevron svg { width: 14px; height: 14px; }
     .step[open] .step-chevron { transform: rotate(90deg); }
@@ -195,7 +198,7 @@
     @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
     .caret { display: inline-block; width: 7px; height: 1.05em; margin-left: 2px; vertical-align: -.15em; border-radius: 1px; background: #4a5560; animation: blink 1s steps(1) infinite; }
     @keyframes blink { 50% { opacity: 0; } }
-    .chat-compose { display: flex; flex: 0 0 auto; flex-direction: column; width: 100%; padding: 6px max(24px, calc((100% - var(--column)) / 2)) 14px; background: #fff; }
+    .chat-compose { display: flex; flex: 0 0 auto; flex-direction: column; width: 100%; padding: 6px clamp(20px, 3vw, 48px) 14px; background: #fff; }
     #chat-form { display: flex; flex: 1 1 auto; flex-direction: column; width: 100%; min-width: 0; min-height: 0; margin: 0; }
     .message-composer { display: flex; flex-direction: column; width: 100%; min-width: 0; padding: 10px 10px 8px 14px; border: 1px solid #d9dfe5; border-radius: 16px; background: #fff; box-shadow: 0 1px 2px rgba(23,33,43,.04), 0 6px 20px rgba(23,33,43,.06); transition: border-color .12s, box-shadow .12s; }
     .message-composer:focus-within { border-color: #9dbbef; box-shadow: 0 0 0 3px rgba(23,105,224,.10), 0 6px 20px rgba(23,33,43,.06); }
@@ -232,6 +235,111 @@
     .permissions { display: flex; gap: 6px; flex-wrap: wrap; }
     .permission { font-size: 12px; padding: 3px 7px; border-radius: 3px; background: #e5efec; color: #11614f; }
     td time { font-size: 13px; white-space: nowrap; }
+    .component-summary { min-width: 260px; max-width: 560px; font-weight: 400; }
+    .component-summary details summary { cursor: pointer; font-size: 14px; color: var(--ink); overflow-wrap: anywhere; }
+    .component-summary .markdown { margin-top: 10px; font-size: 13.5px; }
+    .summary-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; color: var(--muted); font-size: 12px; }
+    .summary-meta button { min-height: 28px; padding: 2px 10px; font-size: 12px; }
+    .summary-badge { padding: 2px 7px; border-radius: 3px; background: #fbf0d4; color: #7a5300; font-size: 11.5px; font-weight: 600; }
+    .summary-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 20px 0 12px; }
+    .summary-settings label { margin: 0; font-weight: 600; }
+    .summary-settings select { width: auto; min-width: 220px; max-width: 100%; }
+    .summary-settings .feedback { margin: 0; }
+    .summary-error { margin: 8px 0 0; color: var(--error); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .skill-form { display: grid; gap: 16px; margin: 0 0 32px; padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+    .skill-form textarea { width: 100%; min-width: 0; min-height: 180px; resize: vertical; padding: 12px; border: 1px solid #c5d0da; border-radius: 8px; background: #fff; color: var(--ink); font-family: "IBM Plex Mono", "DejaVu Sans Mono", monospace; font-size: 13px; line-height: 1.6; }
+    .skill-form .setup-fields { margin: 0; }
+    .skill-description { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+    .skill-actions { display: flex; gap: 8px; justify-content: flex-end; }
+    .skill-actions button { min-height: 32px; padding: 4px 10px; font-size: 13px; }
+    .skill-toggle { display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 400; }
+    .skill-toggle input { width: 16px; height: 16px; padding: 0; accent-color: var(--accent); }
+    .board-shell { display: grid; grid-template-columns: 240px minmax(0, 1fr); height: calc(100dvh - 170px); min-height: 440px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--panel); box-shadow: 0 1px 2px rgba(23,33,43,.04), 0 12px 32px rgba(23,33,43,.05); }
+    .board-sidebar { display: flex; flex-direction: column; gap: 8px; min-height: 0; border-right: 1px solid var(--line); background: #f7f8fa; padding: 12px 10px; overflow: hidden; }
+    .board-channel { display: grid; gap: 2px; width: 100%; min-height: 0; padding: 7px 10px; border: 0; border-radius: 7px; background: transparent; color: #3d4752; text-align: left; font-size: 13px; }
+    .board-channel:hover { background: #eceff3; }
+    .board-channel.active { background: #e2e7ed; color: var(--ink); font-weight: 500; }
+    .board-channel small { color: var(--muted); font-size: 11.5px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #board-open-channel { display: flex; gap: 6px; margin: 0; }
+    #board-open-channel input { min-height: 30px; padding: 4px 8px; font-size: 12.5px; }
+    #board-open-channel button { min-height: 30px; padding: 3px 10px; font-size: 12px; }
+    .board-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .board-live { color: #1a7f4b; font-size: 11.5px; font-weight: 600; }
+    .board-live::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: currentColor; vertical-align: 1px; }
+    #board-delete { min-height: 30px; padding: 4px 10px; font-size: 12.5px; }
+    .board-posts { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 16px clamp(16px, 2.5vw, 36px); }
+    .board-posts.empty { display: grid; place-items: center; color: var(--muted); font-size: 13px; }
+    .board-post { margin: 0 0 14px; padding: 10px 14px; border: 1px solid #eef1f4; border-radius: 12px; background: #fff; transition: background .4s; }
+    .board-post.highlight { background: #fff8e1; }
+    .board-post header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; color: var(--muted); font-size: 12px; }
+    .board-author { padding: 1px 7px; border-radius: 4px; background: #eef1f4; color: var(--ink); font: 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+    .board-author.agent { background: #e8f0ff; color: #1558b8; }
+    .board-author.chat { background: #efe8ff; color: #5b3aa8; }
+    .board-author.component { background: #e5efec; color: #11614f; }
+    .board-post header a { color: var(--accent); text-decoration: none; }
+    .board-post header a:hover { text-decoration: underline; }
+    .board-post header button { min-height: 22px; margin-left: auto; padding: 1px 8px; border: 0; color: var(--muted); font-size: 12px; background: transparent; }
+    .board-post header button:hover { background: #f0f2f5; color: var(--ink); }
+    .board-post .markdown { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+    .board-compose { flex: 0 0 auto; margin: 0; padding: 6px clamp(16px, 2.5vw, 36px) 12px; }
+    .board-compose button.primary { min-height: 30px; padding: 4px 14px; box-shadow: none; }
+    .board-reply-chip { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
+    .board-reply-chip button { min-height: 22px; padding: 0 6px; border: 0; background: transparent; color: var(--muted); }
+    .agents-shell { --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace; display: grid; grid-template-columns: 300px minmax(0, 1fr); height: calc(100dvh - 170px); min-height: 480px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--panel); box-shadow: 0 1px 2px rgba(23,33,43,.04), 0 12px 32px rgba(23,33,43,.05); }
+    .agents-sidebar { display: flex; flex-direction: column; gap: 8px; min-height: 0; border-right: 1px solid var(--line); background: #f7f8fa; padding: 12px 10px; overflow: hidden; }
+    .agents-sidebar #agent-new { min-height: 28px; padding: 3px 10px; font-size: 12px; font-weight: 500; }
+    .agent-list { display: grid; align-content: start; gap: 2px; min-height: 0; overflow-y: auto; }
+    .agent-item { display: grid; gap: 3px; width: 100%; min-height: 0; padding: 8px 10px; border: 0; border-radius: 7px; background: transparent; color: #3d4752; text-align: left; font-size: 13px; }
+    .agent-item:hover { background: #eceff3; }
+    .agent-item.active { background: #e2e7ed; color: var(--ink); }
+    .agent-item-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .agent-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+    .agent-item small { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .agent-badge { flex: 0 0 auto; padding: 1px 8px; border-radius: 999px; background: #eef1f4; color: #4a5560; font-size: 11px; font-weight: 600; text-transform: capitalize; }
+    .agent-badge.running, .agent-badge.stopping { background: #e8f0ff; color: #1558b8; }
+    .agent-badge.waiting { background: #fbf0d4; color: #7a5300; }
+    .agent-badge.completed { background: #e3f4ea; color: #1a7f4b; }
+    .agent-badge.failed { background: #fbe4e8; color: var(--error); }
+    .agent-badge.stopped { background: #e6e8eb; color: #3d4752; }
+    .agents-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow-y: auto; }
+    .agents-main > .board-posts { flex: 1 1 auto; }
+    .agent-form { display: grid; gap: 16px; padding: 20px clamp(16px, 2.5vw, 36px); }
+    .agent-form .setup-fields { margin: 0; }
+    .agent-form textarea { width: 100%; min-width: 0; min-height: 140px; resize: vertical; padding: 12px; border: 1px solid #c5d0da; border-radius: 8px; background: #fff; color: var(--ink); font: inherit; font-size: 14px; line-height: 1.55; }
+    .agent-components { display: grid; gap: 6px; }
+    .type-badge { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 10px; background: #eef1f5; color: #3d4a57; font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; vertical-align: middle; }
+    .type-badge.http { background: #fff3df; color: #8a5300; }
+    .type-badge.mcp { background: #efe8ff; color: #5b37b0; }
+    .integration-form { margin-top: 24px; }
+    .component-tabs { display: flex; gap: 4px; margin: 4px 0 0; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+    .component-tabs::-webkit-scrollbar { display: none; }
+    .component-tabs [role="tab"] { flex: 0 0 auto; min-height: 40px; margin-bottom: -1px; padding: 8px 14px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); font-weight: 600; }
+    .component-tabs [role="tab"]:hover { color: var(--ink); }
+    .component-tabs [role="tab"][aria-selected="true"] { border-bottom-color: #11614f; color: #11614f; }
+    .tab-count { margin-left: 6px; padding: 1px 7px; border-radius: 10px; background: #e6edee; color: var(--muted); font-size: 12px; font-weight: 600; }
+    .tab-intro { margin: 16px 0 0; }
+    .integration-headers { display: grid; gap: 8px; }
+    .integration-header-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 8px; }
+    .integration-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .agent-component { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+    .agent-component label { display: flex; align-items: center; gap: 6px; margin: 0; font-weight: 400; }
+    .agent-component label:first-child { min-width: 140px; font-weight: 600; }
+    .agent-component input { width: 16px; height: 16px; padding: 0; accent-color: var(--accent); }
+    .agent-component code { color: var(--muted); font: 12px var(--mono); overflow-wrap: anywhere; }
+    .agent-warning { margin: 0; padding: 10px 12px; border: 1px solid #f0c36d; border-radius: 8px; background: #fff8e1; color: #7a5300; font-size: 13px; line-height: 1.5; }
+    .agent-detail { display: flex; flex-direction: column; }
+    .agent-detail .chat-header h2 { flex: 0 1 auto; }
+    .agent-detail .chat-header .spacer { flex: 1; }
+    .agent-detail .chat-header button { min-height: 30px; padding: 4px 12px; font-size: 12.5px; }
+    .agent-detail-body { display: grid; gap: 16px; padding: 16px clamp(16px, 2.5vw, 36px); }
+    .agent-meta { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 0; color: var(--muted); font-size: 12.5px; }
+    .agent-meta dt { display: inline; font-weight: 600; }
+    .agent-meta dd { display: inline; margin: 0 0 0 5px; color: var(--ink); }
+    .agent-meta a { color: var(--accent); text-decoration: none; }
+    .agent-section h3 { margin: 0 0 6px; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+    .agent-box { padding: 10px 14px; border: 1px solid #eef1f4; border-radius: 10px; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+    .agent-box.result { border-color: #cfe8da; background: #f6fbf8; }
+    #agent-transcript { flex: none; overflow: visible; padding: 4px 0 0; }
     [hidden] { display: none !important; }
     @media (max-width: 760px) {
       .topbar { min-height: 54px; padding: 8px 12px; gap: 6px; flex-wrap: wrap; }
@@ -267,6 +375,10 @@
       .chat-settings select { max-width: min(48vw, 220px); }
       #chat-form button.primary { flex-basis: 34px; width: 34px; min-height: 34px; }
       td, th { padding-left: 8px; padding-right: 8px; }
+      .board-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+      .board-sidebar { max-height: 160px; border-right: 0; border-bottom: 1px solid var(--line); }
+      .agents-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+      .agents-sidebar { max-height: 200px; border-right: 0; border-bottom: 1px solid var(--line); }
     }
   </style>
 </head>
@@ -282,6 +394,9 @@
           <a href="#/chat" data-page="chat">Chat</a>
           <a href="#/components" data-page="components">Components<span id="header-component-count" class="component-count" aria-label="0 connected components">0</span></a>
           <a href="#/integrations" data-page="integrations">Integrations</a>
+          <a href="#/skills" data-page="skills">Skills</a>
+          <a href="#/board" data-page="board">Board</a>
+          <a href="#/agents" data-page="agents">Agents</a>
         </nav>
         <button id="signout" type="button" hidden>Sign out</button>
       </header>
@@ -302,7 +417,14 @@
         </form>
         <p id="message" role="status" aria-live="polite" hidden></p>
         <div id="content" hidden>
-          <section id="components-page" aria-label="Connected components" hidden>
+          <section id="components-page" aria-label="Components" hidden>
+            <div class="component-tabs" role="tablist" aria-label="Component types">
+              <button type="button" role="tab" id="component-tab-shell" data-component-tab="shell" aria-controls="component-panel-shell" aria-selected="true">Projects<span class="tab-count" id="component-count-shell">0</span></button>
+              <button type="button" role="tab" id="component-tab-http" data-component-tab="http" aria-controls="component-panel-integrations" aria-selected="false" tabindex="-1">HTTP APIs<span class="tab-count" id="component-count-http">0</span></button>
+              <button type="button" role="tab" id="component-tab-mcp" data-component-tab="mcp" aria-controls="component-panel-integrations" aria-selected="false" tabindex="-1">MCP servers<span class="tab-count" id="component-count-mcp">0</span></button>
+            </div>
+            <div id="component-panel-shell" role="tabpanel" aria-labelledby="component-tab-shell">
+            <p class="feedback tab-intro">Project directories that connect out to the motherboard. Run the install command inside the project.</p>
             <div class="install">
               <div class="setup-fields">
                 <div><label for="component-name">Component name</label><input id="component-name" placeholder="Project folder name" maxlength="64" pattern="[A-Za-z0-9._\-]+"></div>
@@ -316,13 +438,43 @@
               <label class="reveal-key"><input id="reveal-key" type="checkbox">Show API key</label>
               <p id="copy-status" role="status" aria-live="polite"></p>
             </div>
+            <div class="summary-settings">
+              <label for="summary-model">Summary model</label>
+              <select id="summary-model" disabled><option value="">Loading models…</option></select>
+              <span id="summary-model-status" class="feedback" role="status" aria-live="polite"></span>
+            </div>
             <div class="table-wrap">
               <table>
-                <thead><tr><th scope="col">Name</th><th scope="col">Project root</th><th scope="col">Permissions</th><th scope="col">Connected</th><th scope="col">Last seen</th></tr></thead>
+                <thead><tr><th scope="col">Name</th><th scope="col">Project root</th><th scope="col">Permissions</th><th scope="col">Connected</th><th scope="col">Last seen</th><th scope="col">Summary</th></tr></thead>
                 <tbody id="rows"></tbody>
               </table>
             </div>
-            <div id="empty" class="empty" hidden>No components connected.</div>
+            <div id="empty" class="empty" hidden>No projects connected.</div>
+            </div>
+            <div id="component-panel-integrations" role="tabpanel" aria-labelledby="component-tab-http" hidden>
+            <p class="feedback tab-intro" id="integration-intro"></p>
+            <form id="integration-form" class="skill-form integration-form" autocomplete="off">
+              <div class="section-heading"><h2 id="integration-form-title">Add integration</h2></div>
+              <div class="setup-fields">
+                <select id="integration-type" hidden aria-hidden="true" tabindex="-1"><option value="http">HTTP API</option><option value="mcp">MCP server</option></select>
+                <div><label for="integration-name">Name</label><input id="integration-name" required maxlength="64" pattern="[A-Za-z0-9._\-]+" placeholder="github-api" spellcheck="false"></div>
+                <div class="wide"><label for="integration-url" id="integration-url-label">Base URL</label><input id="integration-url" required type="url" maxlength="2048" placeholder="https://api.example.com/v1/" spellcheck="false"></div>
+                <div class="wide"><label for="integration-description">Description (briefing for models)</label><input id="integration-description" maxlength="2000" placeholder="What this API or server provides"></div>
+                <fieldset id="integration-methods-field" class="wide"><legend>Allowed methods</legend><div class="choices" id="integration-methods"><label><input type="checkbox" data-method="GET" checked>GET</label><label><input type="checkbox" data-method="POST">POST</label><label><input type="checkbox" data-method="PUT">PUT</label><label><input type="checkbox" data-method="PATCH">PATCH</label><label><input type="checkbox" data-method="DELETE">DELETE</label></div></fieldset>
+                <div><label for="integration-timeout">Timeout (seconds)</label><input id="integration-timeout" type="number" min="1" max="300" step="1" value="30"></div>
+                <fieldset class="wide"><legend>Headers (e.g. Authorization)</legend><div id="integration-headers" class="integration-headers"></div><button id="integration-add-header" type="button">Add header</button></fieldset>
+              </div>
+              <div class="setup-actions"><button id="integration-save" class="primary" type="submit">Add integration</button><button id="integration-test" type="button" hidden>Test</button><button id="integration-cancel" type="button" hidden>Cancel</button></div>
+              <p id="integration-status" class="feedback" role="status" aria-live="polite"></p>
+            </form>
+            <div class="table-wrap" id="integration-table" hidden>
+              <table>
+                <thead><tr><th scope="col">Name</th><th scope="col">URL</th><th scope="col">Access</th><th scope="col">Headers</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+                <tbody id="integration-rows"></tbody>
+              </table>
+            </div>
+            <div id="integration-empty" class="empty" hidden></div>
+            </div>
           </section>
           <section id="chat-page" aria-label="Agent chat" hidden>
             <div class="chat-shell">
@@ -356,6 +508,81 @@
             </div>
             <p id="vscode-status" class="feedback" role="status" aria-live="polite"></p>
           </section>
+          <section id="skills-page" aria-label="Skills" hidden>
+            <form id="skill-form" class="skill-form">
+              <div class="section-heading"><h2 id="skill-form-title">New skill</h2></div>
+              <div class="setup-fields">
+                <div><label for="skill-name">Name</label><input id="skill-name" required maxlength="64" pattern="[A-Za-z0-9._\-]+" placeholder="python-style" autocomplete="off" spellcheck="false"></div>
+                <div><label for="skill-description">Description</label><input id="skill-description" maxlength="1024" placeholder="When this skill applies"></div>
+                <div class="wide"><label for="skill-instructions">Instructions (Markdown)</label><textarea id="skill-instructions" required spellcheck="false" placeholder="Instructions applied to every model request…"></textarea></div>
+                <label class="skill-toggle wide"><input id="skill-enabled" type="checkbox" checked>Enabled</label>
+              </div>
+              <div class="setup-actions"><button id="skill-save" class="primary" type="submit">Create skill</button><button id="skill-cancel" type="button" hidden>Cancel</button></div>
+              <p id="skill-status" class="feedback" role="status" aria-live="polite"></p>
+            </form>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th scope="col">Name</th><th scope="col">Description</th><th scope="col">Enabled</th><th scope="col">Updated</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+                <tbody id="skill-rows"></tbody>
+              </table>
+            </div>
+            <div id="skills-empty" class="empty" hidden>No skills yet.</div>
+          </section>
+          <section id="board-page" aria-label="Messageboard" hidden>
+            <div class="board-shell">
+              <aside class="board-sidebar">
+                <div class="conversation-heading"><h2>Channels</h2></div>
+                <form id="board-open-channel"><label class="sr-only" for="board-channel-name">Channel name</label><input id="board-channel-name" maxlength="64" pattern="[A-Za-z0-9._\-]+" placeholder="new-channel" autocomplete="off" spellcheck="false" required><button type="submit">Open</button></form>
+                <div id="board-channels" class="chat-list"><p class="feedback">No channels yet.</p></div>
+              </aside>
+              <div class="board-main">
+                <header class="chat-header"><h2 id="board-heading">Select a channel</h2><span id="board-live" class="board-live" hidden>Live</span><button id="board-delete" type="button" class="danger" hidden>Delete channel</button></header>
+                <div id="board-posts" class="board-posts empty" aria-live="polite">Agents and models coordinate here. Pick a channel or open a new one.</div>
+                <form id="board-form" class="board-compose" hidden>
+                  <label class="sr-only" for="board-input">Post</label>
+                  <div class="message-composer"><textarea id="board-input" required rows="2" maxlength="16384" placeholder="Post as user (Markdown)…"></textarea><div class="composer-toolbar"><span id="board-reply" class="board-reply-chip" hidden></span><span class="composer-keys" aria-hidden="true"><kbd>Enter</kbd> post · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line</span><button id="board-send" class="primary" type="submit">Post</button></div></div>
+                </form>
+                <p id="board-status" class="feedback" role="status" aria-live="polite"></p>
+              </div>
+            </div>
+          </section>
+          <section id="agents-page" aria-label="Long-running agents" hidden>
+            <div class="agents-shell">
+              <aside class="agents-sidebar">
+                <div class="conversation-heading"><h2>Agent runs</h2><button id="agent-new" type="button">+ New agent</button></div>
+                <div id="agent-list" class="agent-list"><p class="feedback">No agent runs yet.</p></div>
+              </aside>
+              <div class="agents-main">
+                <div id="agent-empty" class="board-posts empty">Give an agent a goal and let it work unattended. Select a run or start a new one.</div>
+                <form id="agent-form" class="agent-form" hidden>
+                  <div class="section-heading"><h2>New agent</h2></div>
+                  <div><label for="agent-goal-input">Goal</label><textarea id="agent-goal-input" required maxlength="8192" placeholder="What should the agent achieve? It works autonomously and cannot ask you questions, so include everything it needs to know."></textarea></div>
+                  <div class="setup-fields">
+                    <div><label for="agent-name">Name <small>(optional)</small></label><input id="agent-name" maxlength="120" placeholder="Defaults to the first line of the goal" autocomplete="off"></div>
+                    <div><label for="agent-model">Model</label><select id="agent-model"><option value="">Default (first gateway model)</option></select></div>
+                    <div><label for="agent-max-steps">Max steps</label><input id="agent-max-steps" type="number" min="1" max="200" step="1" value="40" required></div>
+                    <div><label for="agent-max-minutes">Time limit (minutes)</label><input id="agent-max-minutes" type="number" min="1" max="1440" step="1" value="60" required></div>
+                    <div class="wide"><label for="agent-channel">Board channel <small>(optional)</small></label><input id="agent-channel" maxlength="64" pattern="[A-Za-z0-9._\-]+" placeholder="Defaults to agent-&lt;id&gt;" autocomplete="off" spellcheck="false"></div>
+                  </div>
+                  <fieldset><legend>Components</legend><p class="feedback">The agent can use only the components you tick. It runs shell commands only where you also allow exec, and sends non-GET requests to HTTP APIs only where you allow non-GET. MCP servers decide what their tools may do.</p><div id="agent-components" class="agent-components"></div></fieldset>
+                  <p id="agent-exec-warning" class="agent-warning" role="alert" hidden></p>
+                  <div class="setup-actions"><button id="agent-submit" class="primary" type="submit">Start agent</button><button id="agent-cancel" type="button">Cancel</button></div>
+                  <p id="agent-form-status" class="feedback" role="status" aria-live="polite"></p>
+                </form>
+                <div id="agent-detail" class="agent-detail" hidden>
+                  <header class="chat-header"><h2 id="agent-detail-name"></h2><span id="agent-detail-badge" class="agent-badge"></span><span class="spacer"></span><button id="agent-stop" type="button" class="danger" hidden>Stop</button><button id="agent-delete" type="button" class="danger" hidden>Delete</button></header>
+                  <div class="agent-detail-body">
+                    <dl id="agent-meta" class="agent-meta"></dl>
+                    <div class="agent-section"><h3>Goal</h3><div id="agent-goal" class="agent-box"></div></div>
+                    <p id="agent-error" class="chat-error" hidden></p>
+                    <div id="agent-result-section" class="agent-section" hidden><h3>Result</h3><div id="agent-result" class="agent-box result"></div></div>
+                    <div class="agent-section"><h3>Transcript</h3><div id="agent-transcript" class="chat-log" aria-live="polite"></div></div>
+                  </div>
+                </div>
+                <p id="agent-status" class="feedback" role="status" aria-live="polite"></p>
+              </div>
+            </div>
+          </section>
         </div>
       </main>
     </div>
@@ -386,6 +613,9 @@
       components: { title: 'Components', element: document.querySelector('#components-page') },
       chat: { title: 'Chat', element: document.querySelector('#chat-page') },
       integrations: { title: 'Integrations', element: document.querySelector('#setup-page') },
+      skills: { title: 'Skills', element: document.querySelector('#skills-page') },
+      board: { title: 'Board', element: document.querySelector('#board-page') },
+      agents: { title: 'Agents', element: document.querySelector('#agents-page') },
     };
     let apiKey = '';
     let loading = false;
@@ -400,7 +630,8 @@
     let activeConversation = '';
 
     function route() {
-      let name = location.hash.slice(2);
+      let [name, subpage = ''] = location.hash.slice(2).split('/');
+      if (name === 'components') selectComponentTab(subpage, false);
       if (name === 'setup') { location.replace('#/integrations'); return; }
       if (name === 'history') { location.replace('#/chat'); return; }
       if (name === 'overview') { location.replace('#/chat'); return; }
@@ -422,6 +653,9 @@
         revealKey.checked = false;
         updateInstallCommand();
       }
+      if (name === 'board' && apiKey) loadBoardChannels().catch(error => boardStatus.textContent = error.message);
+      syncBoardPolling();
+      if (name === 'agents' && apiKey) refreshAgents();
     }
 
     function status(text, error = false) {
@@ -500,11 +734,9 @@
         if (!response.ok) throw new Error(`Gateway catalog returned HTTP ${response.status}.`);
         const data = await response.json();
         if (currentGeneration !== generation) return;
-        const address = new URL(location.origin);
-        address.port = data.api_port;
-        address.pathname = '/v1';
-        apiAddress = address.href.replace(/\/$/, '');
-        setupStatus.textContent = !data.models.length
+        // Clients always go through the motherboard's /v1 proxy, never the gateway port.
+        apiAddress = `${location.origin}/v1`;
+                setupStatus.textContent = !data.models.length
           ? 'No models available from the gateway.'
           : `${data.models.length} gateway models available. Choose one in VS Code.`;
         updateSetupCommand();
@@ -569,6 +801,8 @@
         chatModel.replaceChildren(new Option(data.models.length ? 'Select a model' : 'No models available', ''));
         for (const model of data.models) chatModel.append(new Option(model, model));
         if (data.models.includes(selectedModel)) chatModel.value = selectedModel;
+        summaryCatalog = data.models;
+        fillSummaryModels();
         modelsLoaded = true;
       })().catch(error => {
         if (currentGeneration === generation && !modelsLoaded) chatModel.replaceChildren(new Option('Models unavailable — retry', ''));
@@ -605,8 +839,7 @@
       panel.scrollTop = panel.scrollHeight;
     }
 
-    function updateConversationProgress(conversation) {
-      const panel = document.querySelector('#chat-messages');
+    function updateConversationProgress(conversation, panel = document.querySelector('#chat-messages')) {
       const transcript = panel.transcript;
       if (!transcript || transcript.conversationId !== conversation.id) return;
       const stick = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 80;
@@ -726,6 +959,24 @@
       try { const value = JSON.parse(content); return value && typeof value === 'object' ? value : fallback; } catch { return fallback; }
     }
 
+    function formatDuration(ms) {
+      const value = Number(ms);
+      if (!Number.isFinite(value) || value < 0) return '';
+      return value < 1000 ? `${Math.round(value)}ms` : `${(value / 1000).toFixed(1)}s`;
+    }
+
+    function timingSummary(timings) {
+      if (!timings || typeof timings !== 'object') return '';
+      const rounds = Array.isArray(timings.rounds) ? timings.rounds : [];
+      const parts = [formatDuration(timings.total_ms)];
+      if (rounds.length) parts.push(`${rounds.length} round${rounds.length === 1 ? '' : 's'}`);
+      const firstToken = rounds.find(round => round && round.ttft_ms != null);
+      if (firstToken) parts.push(`first token ${formatDuration(firstToken.ttft_ms)}`);
+      const toolMs = rounds.reduce((sum, round) => sum + (Number(round?.tool_wall_ms) || 0), 0);
+      if (toolMs) parts.push(`tools ${formatDuration(toolMs)}`);
+      return parts.filter(Boolean).join(' · ');
+    }
+
     function toolLabel(detail) {
       const args = detail.arguments && typeof detail.arguments === 'object' ? detail.arguments : {};
       const label = document.createElement('span'); label.className = 'step-label';
@@ -733,6 +984,10 @@
       if (detail.name === 'component_exec') { label.append('Ran '); code.textContent = args.command || 'command'; }
       else if (detail.name === 'read_file') { label.append('Read '); code.textContent = args.path || 'file'; }
       else if (detail.name === 'list_files') { label.append('Listed '); code.textContent = args.path || '.'; }
+      else if (detail.name === 'board_post') { label.append('Posted to board '); code.textContent = args.channel || 'channel'; }
+      else if (detail.name === 'board_read') { label.append('Read board '); code.textContent = args.channel || 'channel'; }
+      else if (detail.name === 'board_list') { label.append('Listed board channels'); }
+      else if (detail.name === 'report_progress') { label.append('Reported progress'); }
       else { label.append(detail.name ? 'Used ' : 'Workspace activity'); code.textContent = detail.name || ''; }
       if (code.textContent) label.append(code);
       return label;
@@ -744,6 +999,7 @@
       let group = null;
       let headShown = false;
       let liveElement = null;
+      let pendingTiming = '';
       const place = node => { if (liveElement && liveElement.parentNode === panel) panel.insertBefore(node, liveElement); else panel.append(node); };
       const assistantHead = model => {
         const head = document.createElement('div'); head.className = 'assistant-head';
@@ -761,7 +1017,9 @@
         icon.innerHTML = running ? '<span class="spinner" aria-hidden="true"></span>' : failed ? icons.error : icons.check;
         const target = document.createElement('span'); target.className = 'step-target'; target.textContent = detail.component ? `· ${detail.component}` : '';
         const chevron = document.createElement('span'); chevron.className = 'step-chevron'; chevron.innerHTML = icons.chevron;
-        summary.append(icon, toolLabel(detail), target, chevron);
+        const duration = document.createElement('span'); duration.className = 'step-duration';
+        duration.textContent = running ? '' : formatDuration(detail.duration_ms);
+        summary.append(icon, toolLabel(detail), target, ...(duration.textContent ? [duration] : []), chevron);
         summary.title = running ? 'Running…' : failed ? 'Failed' : 'Completed';
         const output = document.createElement('pre');
         output.textContent = running ? 'Waiting for the component…' : (String(detail.result ?? '').trim() || 'No output.');
@@ -815,6 +1073,9 @@
             if (detail.status === 'tool_calls' && String(detail.detail || '').trim()) {
               ensureHead(detail.model); group = null;
               place(assistantMessage(detail.detail, true));
+            } else if (detail.status === 'complete' && detail.timings) {
+              // The final assistant message is stored right after this record.
+              pendingTiming = timingSummary(detail.timings);
             } else if (detail.status === 'error') {
               ensureHead(detail.model);
               const error = document.createElement('div'); error.className = 'chat-error'; error.innerHTML = icons.error;
@@ -830,13 +1091,18 @@
           }
           ensureHead(item.model); group = null;
           place(assistantMessage(item.content));
+          if (pendingTiming) {
+            const timing = document.createElement('div'); timing.className = 'chat-timing'; timing.textContent = pendingTiming;
+            place(timing); pendingTiming = '';
+          }
         },
         live(item) {
           if (!item) { liveElement?.remove(); liveElement = null; return; }
           const detail = parseDetail(item.content, {status: 'thinking'});
           if (!headShown) { headShown = true; panel.append(assistantHead(detail.model)); }
           if (!liveElement || liveElement.parentNode !== panel) {
-            liveElement = document.createElement('div'); liveElement.id = 'chat-live-progress'; liveElement.className = 'chat-message assistant';
+            liveElement = document.createElement('div'); liveElement.className = 'chat-message assistant';
+            if (panel.id === 'chat-messages') liveElement.id = 'chat-live-progress';
             panel.append(liveElement);
           }
           if (detail.status === 'streaming' && detail.content) {
@@ -1045,6 +1311,916 @@
       }
     }
 
+    const skillForm = document.querySelector('#skill-form');
+    const skillStatus = document.querySelector('#skill-status');
+    let skills = [];
+    let editingSkill = '';
+    let componentSummaries = {};
+    const regeneratingSummaries = new Set();
+    const openSummaries = new Set();
+
+    const summaryModel = document.querySelector('#summary-model');
+    const summaryModelStatus = document.querySelector('#summary-model-status');
+    let summarySettings = null;
+    let summaryCatalog = [];
+
+    function fillSummaryModels() {
+      if (!summarySettings) return;
+      const current = summarySettings.model || '';
+      const fallback = summarySettings.config_model
+        ? `Default (config: ${summarySettings.config_model})`
+        : (summaryCatalog.length ? `Default (first gateway model: ${summaryCatalog[0]})` : 'Default (first gateway model)');
+      summaryModel.replaceChildren(new Option(fallback, ''));
+      const models = summaryCatalog.includes(current) || !current ? summaryCatalog : [current, ...summaryCatalog];
+      for (const model of models) summaryModel.append(new Option(model, model));
+      summaryModel.value = current;
+      summaryModel.disabled = false;
+    }
+
+    async function loadSummarySettings() {
+      if (!apiKey) return;
+      const response = await fetch('/summaries/settings', {headers:{Authorization:`Bearer ${apiKey}`}, cache:'no-store'});
+      if (!response.ok) throw new Error(`Summary settings returned HTTP ${response.status}.`);
+      summarySettings = await response.json();
+      fillSummaryModels();
+    }
+
+    summaryModel.addEventListener('change', async () => {
+      const chosen = summaryModel.value;
+      summaryModel.disabled = true;
+      summaryModelStatus.textContent = 'Saving…';
+      try {
+        const response = await fetch('/summaries/settings', {method:'PUT', headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'}, body:JSON.stringify({model: chosen || null})});
+        if (response.status === 401) { signOut(); status('Invalid client API key.', true); return; }
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        summarySettings = data;
+        summaryModelStatus.textContent = chosen ? `Summaries will use ${chosen}.` : 'Summaries will use the default model.';
+      } catch (error) {
+        summaryModelStatus.textContent = `Could not save summary model: ${error.message}`;
+      } finally {
+        fillSummaryModels();
+      }
+    });
+
+    async function loadSummaries() {
+      if (!apiKey) return;
+      const response = await fetch('/summaries', {headers:{Authorization:`Bearer ${apiKey}`}, cache:'no-store'});
+      if (!response.ok) throw new Error(`Summaries returned HTTP ${response.status}.`);
+      componentSummaries = Object.fromEntries((await response.json()).summaries.map(item => [item.name, item]));
+      for (const cell of document.querySelectorAll('#rows [data-summary-for]')) fillSummaryCell(cell, cell.componentInfo);
+    }
+
+    function fillSummaryCell(cell, component) {
+      const stored = componentSummaries[component.name];
+      const text = stored ? stored.summary : component.summary;
+      const headlineText = (stored ? stored.headline : component.headline) || text;
+      const generatedAt = stored ? stored.generated_at : component.summarized_at;
+      const model = stored ? stored.model : component.summary_model;
+      const error = stored ? stored.error : component.summary_error;
+      cell.replaceChildren();
+      if (text) {
+        const details = document.createElement('details');
+        details.open = openSummaries.has(component.name);
+        details.addEventListener('toggle', () => { if (details.open) openSummaries.add(component.name); else openSummaries.delete(component.name); });
+        const headline = document.createElement('summary'); headline.textContent = headlineText;
+        details.append(headline, markdownElement(text));
+        cell.append(details);
+      }
+      const meta = document.createElement('div'); meta.className = 'summary-meta';
+      if (stored ? stored.dirty : component.dirty) {
+        const badge = document.createElement('span'); badge.className = 'summary-badge'; badge.textContent = 'Stale';
+        badge.title = (stored && stored.dirty_reason) ? `Marked stale: ${stored.dirty_reason}` : 'The component changed since this summary was generated.';
+        meta.append(badge);
+      }
+      const when = document.createElement('span');
+      if (generatedAt) {
+        const date = new Date(generatedAt * 1000);
+        const time = document.createElement('time'); time.dateTime = date.toISOString(); time.textContent = date.toLocaleString();
+        when.append('Generated ', time, model ? ` · ${model}` : '');
+      } else when.textContent = 'Not summarized yet';
+      meta.append(when);
+      if (component.allow.includes('read')) {
+        const button = document.createElement('button'); button.type = 'button';
+        const busy = regeneratingSummaries.has(component.name);
+        button.disabled = busy; button.textContent = busy ? 'Generating…' : (generatedAt ? 'Regenerate' : 'Generate');
+        button.setAttribute('aria-label', `Regenerate summary for ${component.name}`);
+        button.addEventListener('click', () => regenerateSummary(component, cell));
+        meta.append(button);
+      }
+      cell.append(meta);
+      if (error) {
+        const failure = document.createElement('p'); failure.className = 'summary-error'; failure.textContent = `Last generation failed: ${error}`;
+        cell.append(failure);
+      }
+    }
+
+    async function regenerateSummary(component, cell) {
+      regeneratingSummaries.add(component.name);
+      fillSummaryCell(cell, component);
+      try {
+        const response = await fetch(`/components/${encodeURIComponent(component.name)}/summary`, {method:'POST', headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'}, body:'{}'});
+        if (response.status === 401) { signOut(); status('Invalid client API key.', true); return; }
+        if (!response.ok) { const data = await response.json().catch(() => ({})); status(`Summary for ${component.name} failed: ${data.error || `HTTP ${response.status}`}`, true); }
+      } finally {
+        regeneratingSummaries.delete(component.name);
+      }
+      try { await loadSummaries(); }
+      catch (error) { status(error.message, true); }
+      const current = document.querySelector(`#rows [data-summary-for="${CSS.escape(component.name)}"]`);
+      if (current) fillSummaryCell(current, current.componentInfo);
+    }
+
+    const COMPONENT_TABS = ['shell', 'http', 'mcp'];
+    let componentTab = 'shell';
+
+    function selectComponentTab(tab, updateHash = true) {
+      if (!COMPONENT_TABS.includes(tab)) tab = 'shell';
+      const changed = tab !== componentTab;
+      componentTab = tab;
+      for (const button of document.querySelectorAll('[data-component-tab]')) {
+        const selected = button.dataset.componentTab === tab;
+        button.setAttribute('aria-selected', String(selected));
+        button.tabIndex = selected ? 0 : -1;
+      }
+      document.querySelector('#component-panel-shell').hidden = tab !== 'shell';
+      const panel = document.querySelector('#component-panel-integrations');
+      panel.hidden = tab === 'shell';
+      panel.setAttribute('aria-labelledby', `component-tab-${tab}`);
+      if (tab !== 'shell') {
+        if (changed && editingIntegration) resetIntegrationForm();
+        document.querySelector('#integration-type').value = tab;
+        if (changed) integrationStatus.textContent = '';
+        updateIntegrationType();
+        renderIntegrations();
+      }
+      const hash = tab === 'shell' ? '#/components' : `#/components/${tab}`;
+      if (updateHash && location.hash !== hash) history.replaceState(null, '', hash);
+    }
+
+    for (const button of document.querySelectorAll('[data-component-tab]')) {
+      button.addEventListener('click', () => selectComponentTab(button.dataset.componentTab));
+      button.addEventListener('keydown', event => {
+        const step = {ArrowRight: 1, ArrowLeft: -1}[event.key];
+        if (!step) return;
+        event.preventDefault();
+        const next = COMPONENT_TABS[(COMPONENT_TABS.indexOf(button.dataset.componentTab) + step + COMPONENT_TABS.length) % COMPONENT_TABS.length];
+        selectComponentTab(next);
+        document.querySelector(`#component-tab-${next}`).focus();
+      });
+    }
+
+    function setComponentCounts(components) {
+      for (const tab of COMPONENT_TABS) {
+        const total = components.filter(item => (item.type || 'shell') === tab).length;
+        document.querySelector(`#component-count-${tab}`).textContent = String(total);
+      }
+    }
+
+    let integrations = [];
+    let editingIntegration = '';
+    const integrationForm = document.querySelector('#integration-form');
+    const integrationStatus = document.querySelector('#integration-status');
+
+    function addIntegrationHeader(name = '', stored = false) {
+      const row = document.createElement('div'); row.className = 'integration-header-row';
+      const key = document.createElement('input'); key.placeholder = 'Header name'; key.value = name; key.maxLength = 128; key.spellcheck = false; key.dataset.headerName = '';
+      key.setAttribute('aria-label', 'Header name');
+      const value = document.createElement('input'); value.type = 'password'; value.autocomplete = 'new-password'; value.dataset.headerValue = '';
+      value.placeholder = stored ? 'Stored — leave blank to keep' : 'Value (secret)';
+      value.setAttribute('aria-label', 'Header value');
+      if (stored) value.dataset.stored = name;
+      const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'danger'; remove.textContent = 'Remove';
+      remove.addEventListener('click', () => row.remove());
+      row.append(key, value, remove);
+      document.querySelector('#integration-headers').append(row);
+    }
+
+    function updateIntegrationType() {
+      const http = document.querySelector('#integration-type').value === 'http';
+      document.querySelector('#integration-intro').textContent = http
+        ? 'HTTP/REST APIs the motherboard calls on behalf of models and agents. Header values are secrets: they are sent only to that API and never shown again.'
+        : 'Remote MCP servers (Streamable HTTP) whose tools models and agents can call through the motherboard. Header values are secrets: they are sent only to that server and never shown again.';
+      if (!editingIntegration) {
+        const label = http ? 'Add HTTP API' : 'Add MCP server';
+        document.querySelector('#integration-form-title').textContent = label;
+        document.querySelector('#integration-save').textContent = label;
+      }
+      document.querySelector('#integration-name').placeholder = http ? 'github-api' : 'docs-mcp';
+      document.querySelector('#integration-methods-field').hidden = !http;
+      document.querySelector('#integration-url-label').textContent = http ? 'Base URL' : 'MCP endpoint URL';
+      document.querySelector('#integration-url').placeholder = http ? 'https://api.example.com/v1/' : 'https://mcp.example.com/mcp';
+    }
+
+    function resetIntegrationForm() {
+      editingIntegration = '';
+      integrationForm.reset();
+      document.querySelector('#integration-headers').replaceChildren();
+      document.querySelector('#integration-name').disabled = false;
+      document.querySelector('#integration-type').value = componentTab === 'shell' ? 'http' : componentTab;
+      document.querySelector('#integration-test').hidden = document.querySelector('#integration-cancel').hidden = true;
+      updateIntegrationType();
+    }
+
+    function editIntegration(item) {
+      if (item.type !== componentTab) selectComponentTab(item.type);
+      resetIntegrationForm();
+      editingIntegration = item.name;
+      document.querySelector('#integration-type').value = item.type;
+      document.querySelector('#integration-name').value = item.name;
+      document.querySelector('#integration-name').disabled = true;
+      document.querySelector('#integration-url').value = item.url || '';
+      document.querySelector('#integration-description').value = item.description || '';
+      document.querySelector('#integration-timeout').value = item.timeout;
+      for (const box of document.querySelectorAll('#integration-methods [data-method]')) box.checked = (item.allow_methods || ['GET']).includes(box.dataset.method);
+      for (const name of Object.keys(item.headers || {})) addIntegrationHeader(name, true);
+      document.querySelector('#integration-form-title').textContent = `Edit ${item.name}`;
+      document.querySelector('#integration-save').textContent = 'Save changes';
+      document.querySelector('#integration-test').hidden = document.querySelector('#integration-cancel').hidden = false;
+      updateIntegrationType();
+      integrationStatus.textContent = '';
+      integrationForm.scrollIntoView({behavior: 'smooth', block: 'start'});
+    }
+
+    function integrationPayload() {
+      const type = document.querySelector('#integration-type').value;
+      const headers = {};
+      for (const row of document.querySelectorAll('#integration-headers .integration-header-row')) {
+        const name = row.querySelector('[data-header-name]').value.trim();
+        const valueInput = row.querySelector('[data-header-value]');
+        if (!name) continue;
+        // "***" asks the hub to keep the stored secret for an unchanged header.
+        headers[name] = valueInput.value === '' && valueInput.dataset.stored === name ? '***' : valueInput.value;
+      }
+      const payload = {
+        type,
+        name: document.querySelector('#integration-name').value.trim(),
+        description: document.querySelector('#integration-description').value,
+        timeout: Number(document.querySelector('#integration-timeout').value) || 30,
+        headers,
+      };
+      payload[type === 'http' ? 'base_url' : 'url'] = document.querySelector('#integration-url').value.trim();
+      if (type === 'http') payload.allow_methods = [...document.querySelectorAll('#integration-methods [data-method]')].filter(box => box.checked).map(box => box.dataset.method);
+      return payload;
+    }
+
+    async function saveIntegration(event) {
+      event.preventDefault();
+      const payload = integrationPayload();
+      const editing = editingIntegration;
+      const response = await skillRequest(editing ? `/integrations/components/${encodeURIComponent(editing)}` : '/integrations/components', {method: editing ? 'PUT' : 'POST', body: JSON.stringify(payload)});
+      if (!response.ok) throw new Error(await skillError(response, `Could not save integration (HTTP ${response.status}).`));
+      resetIntegrationForm();
+      integrationStatus.textContent = `${editing ? 'Saved' : 'Added'} ${payload.name}.`;
+      await load();
+    }
+
+    async function testIntegration(name) {
+      integrationStatus.textContent = `Testing ${name}…`;
+      const response = await skillRequest(`/integrations/components/${encodeURIComponent(name)}/test`, {method: 'POST', body: '{}'});
+      if (!response.ok) throw new Error(await skillError(response, `Test failed (HTTP ${response.status}).`));
+      const result = await response.json();
+      if (!result.ok) integrationStatus.textContent = `✗ ${name}: ${result.error}`;
+      else if (result.type === 'mcp') integrationStatus.textContent = `✓ ${name}: connected${result.server ? ` to ${result.server}` : ''}, ${result.tools} tool${result.tools === 1 ? '' : 's'}.`;
+      else integrationStatus.textContent = `✓ ${name}: base URL answered HTTP ${result.status}.`;
+      await loadIntegrations();
+    }
+
+    async function deleteIntegration(name) {
+      if (!confirm(`Delete integration “${name}” and its stored headers? Agents using it lose access.`)) return;
+      const response = await skillRequest(`/integrations/components/${encodeURIComponent(name)}`, {method: 'DELETE'});
+      if (!response.ok && response.status !== 404) throw new Error(await skillError(response, `Could not delete integration (HTTP ${response.status}).`));
+      if (editingIntegration === name) resetIntegrationForm();
+      integrationStatus.textContent = `Deleted ${name}.`;
+      await load();
+    }
+
+    async function loadIntegrations() {
+      if (!apiKey) return;
+      const response = await skillRequest('/integrations/components');
+      if (!response.ok) throw new Error(`Integrations returned HTTP ${response.status}.`);
+      integrations = (await response.json()).components;
+      renderIntegrations();
+    }
+
+    function renderIntegrations() {
+      const body = document.querySelector('#integration-rows');
+      body.replaceChildren();
+      const shown = integrations.filter(item => item.type === componentTab);
+      document.querySelector('#integration-table').hidden = !shown.length;
+      const empty = document.querySelector('#integration-empty');
+      empty.hidden = shown.length !== 0;
+      empty.textContent = componentTab === 'mcp' ? 'No MCP servers yet.' : 'No HTTP APIs yet.';
+      for (const item of shown) {
+        const row = document.createElement('tr');
+        const name = document.createElement('td'); name.textContent = item.name;
+        const url = document.createElement('td'); url.className = 'root'; url.textContent = item.url;
+        const access = document.createElement('td');
+        access.textContent = item.type === 'http' ? item.allow_methods.join(', ') : (item.tools ? `${item.tools.length} tool${item.tools.length === 1 ? '' : 's'}` : 'tools not loaded yet');
+        if (item.type === 'mcp' && item.tools) access.title = item.tools.map(tool => tool.name).join(', ');
+        const headers = document.createElement('td'); headers.textContent = Object.keys(item.headers).join(', ') || '—';
+        const actions = document.createElement('td'); const wrap = document.createElement('div'); wrap.className = 'integration-actions';
+        for (const [label, handler, danger] of [['Edit', () => editIntegration(item)], ['Test', () => testIntegration(item.name)], ['Delete', () => deleteIntegration(item.name), true]]) {
+          const button = document.createElement('button'); button.type = 'button'; button.textContent = label; if (danger) button.className = 'danger';
+          button.setAttribute('aria-label', `${label} ${item.name}`);
+          button.addEventListener('click', () => Promise.resolve(handler()).catch(error => integrationStatus.textContent = error.message));
+          wrap.append(button);
+        }
+        actions.append(wrap);
+        row.append(name, url, access, headers, actions);
+        body.append(row);
+      }
+    }
+
+    function skillRequest(path, options = {}) {
+      return fetch(path, {...options, cache: 'no-store', headers: {Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json'}});
+    }
+
+    async function skillError(response, fallback) {
+      try { return (await response.json()).error || fallback; } catch { return fallback; }
+    }
+
+    async function loadSkills() {
+      if (!apiKey) return;
+      const response = await skillRequest('/skills');
+      if (!response.ok) throw new Error(`Skills returned HTTP ${response.status}.`);
+      skills = (await response.json()).skills;
+      renderSkills();
+    }
+
+    function renderSkills() {
+      const body = document.querySelector('#skill-rows');
+      body.replaceChildren();
+      for (const skill of skills) {
+        const row = document.createElement('tr');
+        const name = document.createElement('td'); name.textContent = skill.name;
+        const description = document.createElement('td'); description.className = 'skill-description'; description.textContent = skill.description || '—';
+        const enabledCell = document.createElement('td');
+        const toggle = document.createElement('label'); toggle.className = 'skill-toggle';
+        const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = skill.enabled;
+        checkbox.setAttribute('aria-label', `Enable ${skill.name}`);
+        checkbox.addEventListener('change', () => toggleSkill(skill.name, checkbox).catch(error => skillStatus.textContent = error.message));
+        toggle.append(checkbox, document.createTextNode(skill.enabled ? 'On' : 'Off')); enabledCell.append(toggle);
+        const updated = document.createElement('td');
+        const date = new Date(skill.updated_at * 1000);
+        const time = document.createElement('time'); time.dateTime = date.toISOString(); time.textContent = date.toLocaleString(); updated.append(time);
+        const actions = document.createElement('td');
+        const buttons = document.createElement('div'); buttons.className = 'skill-actions';
+        const edit = document.createElement('button'); edit.type = 'button'; edit.textContent = 'Edit';
+        edit.addEventListener('click', () => editSkill(skill));
+        const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'danger'; remove.textContent = 'Delete';
+        remove.addEventListener('click', () => deleteSkill(skill.name).catch(error => skillStatus.textContent = error.message));
+        buttons.append(edit, remove); actions.append(buttons);
+        row.append(name, description, enabledCell, updated, actions);
+        body.append(row);
+      }
+      document.querySelector('#skills-empty').hidden = skills.length !== 0;
+    }
+
+    function resetSkillForm() {
+      editingSkill = '';
+      skillForm.reset();
+      document.querySelector('#skill-name').disabled = false;
+      document.querySelector('#skill-enabled').checked = true;
+      document.querySelector('#skill-form-title').textContent = 'New skill';
+      document.querySelector('#skill-save').textContent = 'Create skill';
+      document.querySelector('#skill-cancel').hidden = true;
+    }
+
+    function editSkill(skill) {
+      editingSkill = skill.name;
+      document.querySelector('#skill-name').value = skill.name;
+      document.querySelector('#skill-name').disabled = true;
+      document.querySelector('#skill-description').value = skill.description;
+      document.querySelector('#skill-instructions').value = skill.instructions;
+      document.querySelector('#skill-enabled').checked = skill.enabled;
+      document.querySelector('#skill-form-title').textContent = `Edit ${skill.name}`;
+      document.querySelector('#skill-save').textContent = 'Save changes';
+      document.querySelector('#skill-cancel').hidden = false;
+      skillStatus.textContent = '';
+      document.querySelector('#skill-instructions').focus();
+    }
+
+    async function saveSkill(event) {
+      event.preventDefault();
+      if (!apiKey) return;
+      const payload = {
+        description: document.querySelector('#skill-description').value.trim(),
+        instructions: document.querySelector('#skill-instructions').value,
+        enabled: document.querySelector('#skill-enabled').checked,
+      };
+      const editing = editingSkill;
+      if (!editing) payload.name = document.querySelector('#skill-name').value.trim();
+      const response = editing
+        ? await skillRequest(`/skills/${encodeURIComponent(editing)}`, {method: 'PUT', body: JSON.stringify(payload)})
+        : await skillRequest('/skills', {method: 'POST', body: JSON.stringify(payload)});
+      if (!response.ok) throw new Error(await skillError(response, `Could not save skill (HTTP ${response.status}).`));
+      resetSkillForm();
+      await loadSkills();
+      skillStatus.textContent = editing ? `Saved ${editing}.` : `Created ${payload.name}.`;
+    }
+
+    async function toggleSkill(name, checkbox) {
+      checkbox.disabled = true;
+      try {
+        const response = await skillRequest(`/skills/${encodeURIComponent(name)}`, {method: 'PUT', body: JSON.stringify({enabled: checkbox.checked})});
+        if (!response.ok) { checkbox.checked = !checkbox.checked; throw new Error(await skillError(response, `Could not update skill (HTTP ${response.status}).`)); }
+        await loadSkills();
+        skillStatus.textContent = `${name} ${checkbox.checked ? 'enabled' : 'disabled'}.`;
+      } finally {
+        checkbox.disabled = false;
+      }
+    }
+
+    async function deleteSkill(name) {
+      if (!confirm(`Delete skill “${name}” permanently? This cannot be undone.`)) return;
+      const response = await skillRequest(`/skills/${encodeURIComponent(name)}`, {method: 'DELETE'});
+      if (!response.ok) throw new Error(await skillError(response, `Could not delete skill (HTTP ${response.status}).`));
+      if (editingSkill === name) resetSkillForm();
+      await loadSkills();
+      skillStatus.textContent = `Deleted ${name}.`;
+    }
+
+    const boardStatus = document.querySelector('#board-status');
+    const boardPosts = document.querySelector('#board-posts');
+    const boardForm = document.querySelector('#board-form');
+    const board = { channels: [], channel: '', posts: [], lastId: 0, replyTo: null, controller: null, polling: false, pollToken: 0 };
+
+    function boardRequest(path, options = {}) {
+      return fetch(path, {...options, cache: 'no-store', headers: {Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json'}});
+    }
+
+    function relativeTime(seconds) {
+      const delta = Math.max(0, Date.now() / 1000 - seconds);
+      if (delta < 45) return 'just now';
+      if (delta < 3600) return `${Math.round(delta / 60)} min ago`;
+      if (delta < 86400) return `${Math.round(delta / 3600)} h ago`;
+      if (delta < 86400 * 7) return `${Math.round(delta / 86400)} d ago`;
+      return new Date(seconds * 1000).toLocaleDateString();
+    }
+
+    function boardTime(seconds) {
+      const time = document.createElement('time');
+      const date = new Date(seconds * 1000);
+      time.dateTime = date.toISOString(); time.title = date.toLocaleString();
+      time.dataset.boardTime = String(seconds); time.textContent = relativeTime(seconds);
+      return time;
+    }
+
+    async function loadBoardChannels() {
+      if (!apiKey) return;
+      const response = await boardRequest('/board');
+      if (response.status === 401) { signOut(); status('Invalid client API key.', true); return; }
+      if (!response.ok) throw new Error(await skillError(response, `Board returned HTTP ${response.status}.`));
+      board.channels = (await response.json()).channels;
+      renderBoardChannels();
+    }
+
+    function renderBoardChannels() {
+      const list = document.querySelector('#board-channels');
+      list.replaceChildren();
+      const names = board.channels.map(item => item.name);
+      const shown = board.channel && !names.includes(board.channel) ? [{name: board.channel, post_count: 0}, ...board.channels] : board.channels;
+      for (const channel of shown) {
+        const button = document.createElement('button'); button.type = 'button';
+        button.className = `board-channel${channel.name === board.channel ? ' active' : ''}`;
+        const name = document.createElement('span'); name.textContent = `# ${channel.name}`;
+        const meta = document.createElement('small');
+        if (channel.last_post_at) meta.append(`${channel.post_count} post${channel.post_count === 1 ? '' : 's'} · ${channel.last_author} · `, boardTime(channel.last_post_at));
+        else meta.textContent = 'New channel';
+        button.append(name, meta);
+        button.addEventListener('click', () => openBoardChannel(channel.name).catch(error => boardStatus.textContent = error.message));
+        list.append(button);
+      }
+      if (!shown.length) { const empty = document.createElement('p'); empty.className = 'feedback'; empty.textContent = 'No channels yet.'; list.append(empty); }
+    }
+
+    async function openBoardChannel(name) {
+      stopBoardPoll();
+      board.channel = name; board.posts = []; board.lastId = 0; setBoardReply(null);
+      boardStatus.textContent = '';
+      document.querySelector('#board-heading').textContent = `# ${name}`;
+      document.querySelector('#board-delete').hidden = false;
+      boardForm.hidden = false;
+      renderBoardChannels();
+      const response = await boardRequest(`/board/${encodeURIComponent(name)}?limit=200`);
+      if (!response.ok) throw new Error(await skillError(response, `Board returned HTTP ${response.status}.`));
+      if (board.channel !== name) return;
+      addBoardPosts((await response.json()).posts);
+      syncBoardPolling();
+    }
+
+    function addBoardPosts(posts) {
+      const known = new Set(board.posts.map(post => post.id));
+      const fresh = posts.filter(post => !known.has(post.id));
+      if (!fresh.length && board.posts.length) return;
+      const nearBottom = boardPosts.scrollHeight - boardPosts.scrollTop - boardPosts.clientHeight < 80;
+      board.posts.push(...fresh);
+      board.lastId = Math.max(board.lastId, ...board.posts.map(post => post.id), 0);
+      if (!board.posts.length) {
+        boardPosts.className = 'board-posts empty';
+        boardPosts.textContent = 'No posts yet. Write the first one below.';
+        return;
+      }
+      if (boardPosts.classList.contains('empty')) { boardPosts.className = 'board-posts'; boardPosts.replaceChildren(); }
+      for (const post of fresh) boardPosts.append(boardPostElement(post));
+      if (nearBottom || fresh.length === board.posts.length) boardPosts.scrollTop = boardPosts.scrollHeight;
+    }
+
+    function boardPostElement(post) {
+      const article = document.createElement('article'); article.className = 'board-post'; article.id = `board-post-${post.id}`;
+      const header = document.createElement('header');
+      const author = document.createElement('span');
+      const kind = post.author.split(':')[0];
+      author.className = `board-author${['agent', 'chat', 'component'].includes(kind) ? ` ${kind}` : ''}`;
+      author.textContent = post.author;
+      const number = document.createElement('span'); number.textContent = `#${post.id}`;
+      header.append(author, number, boardTime(post.created_at));
+      if (post.reply_to) {
+        const parent = document.createElement('a'); parent.href = '#/board';
+        parent.textContent = `↩ reply to #${post.reply_to}`;
+        parent.addEventListener('click', event => { event.preventDefault(); showBoardPost(post.reply_to); });
+        header.append(parent);
+      }
+      const reply = document.createElement('button'); reply.type = 'button'; reply.textContent = 'Reply';
+      reply.addEventListener('click', () => { setBoardReply(post.id); document.querySelector('#board-input').focus(); });
+      header.append(reply);
+      article.append(header, markdownElement(post.content));
+      return article;
+    }
+
+    function showBoardPost(id) {
+      const target = document.querySelector(`#board-post-${id}`);
+      if (!target) { boardStatus.textContent = `Post #${id} is no longer available.`; return; }
+      target.scrollIntoView({behavior: 'smooth', block: 'center'});
+      target.classList.add('highlight');
+      setTimeout(() => target.classList.remove('highlight'), 1600);
+    }
+
+    function setBoardReply(id) {
+      board.replyTo = id;
+      const chip = document.querySelector('#board-reply');
+      chip.replaceChildren();
+      chip.hidden = !id;
+      if (!id) return;
+      const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = '×'; cancel.setAttribute('aria-label', 'Cancel reply');
+      cancel.addEventListener('click', () => setBoardReply(null));
+      chip.append(`Replying to #${id}`, cancel);
+    }
+
+    function boardActive() {
+      return Boolean(apiKey && board.channel && !document.hidden && document.querySelector('main').dataset.page === 'board');
+    }
+
+    function stopBoardPoll() {
+      board.pollToken += 1;
+      board.polling = false;
+      if (board.controller) board.controller.abort();
+      board.controller = null;
+      document.querySelector('#board-live').hidden = true;
+    }
+
+    function syncBoardPolling() {
+      if (!boardActive()) { stopBoardPoll(); return; }
+      if (!board.polling) pollBoard(++board.pollToken);
+    }
+
+    async function pollBoard(token) {
+      board.polling = true;
+      document.querySelector('#board-live').hidden = false;
+      while (token === board.pollToken && boardActive()) {
+        const channel = board.channel;
+        const controller = new AbortController();
+        board.controller = controller;
+        try {
+          const response = await fetch(`/board/${encodeURIComponent(channel)}?after=${board.lastId}&wait=25&limit=200`, {headers: {Authorization: `Bearer ${apiKey}`}, cache: 'no-store', signal: controller.signal});
+          if (token !== board.pollToken || channel !== board.channel) return;
+          if (response.status === 401) { signOut(); status('Invalid client API key.', true); return; }
+          if (!response.ok) throw new Error(`Board returned HTTP ${response.status}.`);
+          const posts = (await response.json()).posts;
+          if (token !== board.pollToken) return;
+          if (posts.length) { addBoardPosts(posts); loadBoardChannels().catch(() => {}); }
+        } catch (error) {
+          if (controller.signal.aborted || token !== board.pollToken) return;
+          boardStatus.textContent = `Live updates paused: ${error.message} Retrying…`;
+          await new Promise(resolve => setTimeout(resolve, 3000));
+          if (token === board.pollToken) boardStatus.textContent = '';
+        }
+      }
+      if (token === board.pollToken) stopBoardPoll();
+    }
+
+    async function sendBoardPost(event) {
+      event.preventDefault();
+      if (!apiKey || !board.channel) return;
+      const input = document.querySelector('#board-input');
+      const send = document.querySelector('#board-send');
+      const content = input.value;
+      if (!content.trim()) return;
+      send.disabled = true;
+      try {
+        const payload = {content};
+        if (board.replyTo) payload.reply_to = board.replyTo;
+        const response = await boardRequest(`/board/${encodeURIComponent(board.channel)}`, {method: 'POST', body: JSON.stringify(payload)});
+        if (!response.ok) throw new Error(await skillError(response, `Could not post (HTTP ${response.status}).`));
+        addBoardPosts([await response.json()]);
+        input.value = ''; setBoardReply(null); boardStatus.textContent = '';
+        boardPosts.scrollTop = boardPosts.scrollHeight;
+        await loadBoardChannels();
+      } finally {
+        send.disabled = false;
+      }
+    }
+
+    async function deleteBoardChannel() {
+      const name = board.channel;
+      if (!name || !confirm(`Delete channel “${name}” and all its posts permanently? This cannot be undone.`)) return;
+      const response = await boardRequest(`/board/${encodeURIComponent(name)}`, {method: 'DELETE'});
+      if (!response.ok && response.status !== 404) throw new Error(await skillError(response, `Could not delete channel (HTTP ${response.status}).`));
+      resetBoard();
+      await loadBoardChannels();
+      boardStatus.textContent = `Deleted ${name}.`;
+    }
+
+    function resetBoard() {
+      stopBoardPoll();
+      board.channel = ''; board.posts = []; board.lastId = 0; setBoardReply(null);
+      document.querySelector('#board-heading').textContent = 'Select a channel';
+      document.querySelector('#board-delete').hidden = true;
+      boardForm.hidden = true;
+      boardPosts.className = 'board-posts empty';
+      boardPosts.textContent = 'Agents and models coordinate here. Pick a channel or open a new one.';
+      renderBoardChannels();
+    }
+
+    const agentStatus = document.querySelector('#agent-status');
+    const agentForm = document.querySelector('#agent-form');
+    const agentTranscript = document.querySelector('#agent-transcript');
+    const agentsState = { runs: [], components: [], selected: '', run: null, refreshing: false, ticks: 0 };
+    const activeAgentStatuses = ['queued', 'running', 'waiting'];
+
+    function agentRequest(path, options = {}) {
+      return fetch(path, {...options, cache: 'no-store', headers: {Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json'}});
+    }
+
+    function agentsActive() {
+      return Boolean(apiKey && !document.hidden && document.querySelector('main').dataset.page === 'agents');
+    }
+
+    function agentElapsed(run) {
+      if (!run.started_at) return run.status === 'queued' ? 'waiting for a slot' : 'not started';
+      const seconds = Math.max(0, Math.round((run.finished_at || Date.now() / 1000) - run.started_at));
+      if (seconds < 60) return `${seconds}s`;
+      if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+      return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+    }
+
+    function agentStatusLabel(run) {
+      return run.stop_requested && run.status === 'running' ? 'stopping' : run.status;
+    }
+
+    async function loadAgents() {
+      if (!apiKey) return;
+      const response = await agentRequest('/agents');
+      if (response.status === 401) { signOut(); status('Invalid client API key.', true); return; }
+      if (!response.ok) throw new Error(await skillError(response, `Agents returned HTTP ${response.status}.`));
+      agentsState.runs = (await response.json()).agents;
+      renderAgents();
+    }
+
+    function renderAgents() {
+      const list = document.querySelector('#agent-list');
+      list.replaceChildren();
+      for (const run of agentsState.runs) {
+        const item = document.createElement('button'); item.type = 'button';
+        item.className = `agent-item${run.id === agentsState.selected ? ' active' : ''}`;
+        const top = document.createElement('span'); top.className = 'agent-item-top';
+        const name = document.createElement('span'); name.className = 'agent-item-name'; name.textContent = run.name;
+        const badge = document.createElement('span'); badge.className = `agent-badge ${agentStatusLabel(run)}`; badge.textContent = agentStatusLabel(run);
+        top.append(name, badge);
+        const meta = document.createElement('small');
+        meta.textContent = `${run.steps_used}/${run.max_steps} steps · ${agentElapsed(run)} · ${run.model}`;
+        item.append(top, meta);
+        item.addEventListener('click', () => showAgent(run.id).catch(error => agentStatus.textContent = error.message));
+        list.append(item);
+      }
+      if (!agentsState.runs.length) { const empty = document.createElement('p'); empty.className = 'feedback'; empty.textContent = 'No agent runs yet.'; list.append(empty); }
+    }
+
+    async function showAgent(id) {
+      const changed = agentsState.selected !== id;
+      agentsState.selected = id;
+      agentForm.hidden = true;
+      document.querySelector('#agent-empty').hidden = true;
+      if (changed) agentStatus.textContent = '';
+      const response = await agentRequest(`/agents/${encodeURIComponent(id)}`);
+      if (agentsState.selected !== id) return;
+      if (response.status === 404) { closeAgent(); await loadAgents(); agentStatus.textContent = 'That agent run no longer exists.'; return; }
+      if (!response.ok) throw new Error(await skillError(response, `Agent returned HTTP ${response.status}.`));
+      const run = await response.json();
+      if (agentsState.selected !== id) return;
+      agentsState.run = run;
+      renderAgentDetail(run, changed || document.querySelector('#agent-detail').hidden);
+      renderAgents();
+    }
+
+    function renderAgentDetail(run, reset) {
+      document.querySelector('#agent-detail').hidden = false;
+      document.querySelector('#agent-detail-name').textContent = run.name;
+      const badge = document.querySelector('#agent-detail-badge');
+      badge.className = `agent-badge ${agentStatusLabel(run)}`; badge.textContent = agentStatusLabel(run);
+      const active = activeAgentStatuses.includes(run.status);
+      const stop = document.querySelector('#agent-stop');
+      stop.hidden = !active; stop.disabled = Boolean(run.stop_requested);
+      document.querySelector('#agent-delete').hidden = active;
+      const meta = document.querySelector('#agent-meta');
+      meta.replaceChildren();
+      const addMeta = (label, value) => {
+        const wrap = document.createElement('div');
+        const term = document.createElement('dt'); term.textContent = label;
+        const detail = document.createElement('dd'); detail.append(value);
+        wrap.append(term, detail); meta.append(wrap);
+      };
+      addMeta('Model', run.model);
+      addMeta('Steps', `${run.steps_used} / ${run.max_steps}`);
+      addMeta('Elapsed', agentElapsed(run));
+      addMeta('Time limit', `${Math.round(run.max_runtime_seconds / 60)} min`);
+      addMeta('Components', run.components.length ? run.components.join(', ') : 'none');
+      addMeta('Exec', run.exec_components.length ? run.exec_components.join(', ') : 'none');
+      const channel = document.createElement('a'); channel.href = '#/board'; channel.textContent = `# ${run.channel}`;
+      channel.addEventListener('click', event => {
+        event.preventDefault();
+        location.hash = '#/board';
+        openBoardChannel(run.channel).catch(error => boardStatus.textContent = error.message);
+      });
+      addMeta('Board', channel);
+      if (reset) document.querySelector('#agent-goal').replaceChildren(markdownElement(run.goal));
+      const resultSection = document.querySelector('#agent-result-section');
+      resultSection.hidden = !run.result;
+      if (run.result && (reset || resultSection.renderedResult !== run.result)) {
+        resultSection.renderedResult = run.result;
+        document.querySelector('#agent-result').replaceChildren(markdownElement(run.result));
+      }
+      const error = document.querySelector('#agent-error');
+      error.hidden = !run.error; error.textContent = run.error ? `${run.status === 'stopped' ? 'Stopped' : 'Error'}: ${run.error}` : '';
+      if (!run.conversation) { agentTranscript.transcript = null; agentTranscript.replaceChildren(); return; }
+      if (reset || !agentTranscript.transcript || agentTranscript.transcript.conversationId !== run.conversation.id) {
+        agentTranscript.replaceChildren();
+        agentTranscript.transcript = createTranscript(agentTranscript, run.conversation.id, run.model);
+      }
+      updateConversationProgress(run.conversation, agentTranscript);
+    }
+
+    function closeAgent() {
+      agentsState.selected = ''; agentsState.run = null;
+      document.querySelector('#agent-detail').hidden = true;
+      agentTranscript.transcript = null; agentTranscript.replaceChildren();
+      document.querySelector('#agent-empty').hidden = !agentForm.hidden;
+      renderAgents();
+    }
+
+    async function openAgentForm() {
+      closeAgent();
+      agentForm.hidden = false;
+      document.querySelector('#agent-empty').hidden = true;
+      const formStatus = document.querySelector('#agent-form-status');
+      formStatus.textContent = 'Loading models and components…';
+      try {
+        try { await loadModels(); } catch { /* The hub falls back to the first gateway model. */ }
+        const model = document.querySelector('#agent-model');
+        const selected = model.value;
+        model.replaceChildren(new Option('Default (first gateway model)', ''));
+        for (const option of chatModel.options) if (option.value) model.append(new Option(option.value, option.value));
+        model.value = [...model.options].some(option => option.value === selected) ? selected : '';
+        const response = await agentRequest('/components');
+        if (!response.ok) throw new Error(`Components returned HTTP ${response.status}.`);
+        agentsState.components = (await response.json()).components;
+        renderAgentComponents();
+        formStatus.textContent = '';
+      } catch (error) {
+        formStatus.textContent = error.message;
+      }
+      document.querySelector('#agent-goal-input').focus();
+    }
+
+    function renderAgentComponents() {
+      const box = document.querySelector('#agent-components');
+      box.replaceChildren();
+      if (!agentsState.components.length) {
+        const empty = document.createElement('p'); empty.className = 'feedback';
+        empty.textContent = 'No components connected. The agent can still use the messageboard.';
+        box.append(empty);
+      }
+      for (const component of agentsState.components) {
+        const allow = new Set(component.allow);
+        const row = document.createElement('div'); row.className = 'agent-component';
+        const useLabel = document.createElement('label');
+        const use = document.createElement('input'); use.type = 'checkbox'; use.dataset.agentComponent = component.name;
+        const type = component.type || 'shell';
+        use.disabled = !['read', 'exec', 'http', 'mcp'].some(kind => allow.has(kind));
+        useLabel.append(use, component.name);
+        const typeBadge = document.createElement('span'); typeBadge.className = `type-badge ${type}`; typeBadge.textContent = type;
+        useLabel.append(typeBadge);
+        const execLabel = document.createElement('label');
+        const exec = document.createElement('input'); exec.type = 'checkbox'; exec.dataset.agentExec = component.name; exec.disabled = true;
+        const execAllowed = type === 'http' ? (component.allow_methods || []).some(method => method !== 'GET') : allow.has('exec');
+        execLabel.append(exec, type === 'http' ? 'Allow non-GET' : 'Allow exec');
+        execLabel.title = type === 'http'
+          ? (execAllowed ? 'Let the agent send POST/PUT/PATCH/DELETE requests the API allows' : 'This API only allows GET')
+          : (allow.has('exec') ? 'Let the agent run shell commands in this component' : 'This component does not allow exec');
+        execLabel.hidden = type === 'mcp';
+        const details = document.createElement('code');
+        details.textContent = type === 'http' ? `${component.root} · ${(component.allow_methods || []).join(', ')}` : `${component.root} · ${component.allow.join(', ')}`;
+        use.addEventListener('change', () => {
+          exec.disabled = !use.checked || !execAllowed;
+          if (exec.disabled) exec.checked = false;
+          updateAgentExecWarning();
+        });
+        exec.addEventListener('change', updateAgentExecWarning);
+        row.append(useLabel, execLabel, details);
+        box.append(row);
+      }
+      updateAgentExecWarning();
+    }
+
+    function checkedAgentInputs(attribute) {
+      return [...document.querySelectorAll(`#agent-components [data-${attribute}]`)].filter(input => input.checked);
+    }
+
+    function updateAgentExecWarning() {
+      const granted = checkedAgentInputs('agent-exec').map(input => input.dataset.agentExec);
+      const warning = document.querySelector('#agent-exec-warning');
+      warning.hidden = !granted.length;
+      warning.textContent = granted.length
+        ? `⚠ Exec / non-GET granted on ${granted.join(', ')}. This agent will run shell commands or send state-changing API requests there unattended, with that component's full permissions, and nobody confirms individual actions. Only grant this where that is safe.`
+        : '';
+    }
+
+    async function createAgent(event) {
+      event.preventDefault();
+      const formStatus = document.querySelector('#agent-form-status');
+      const submit = document.querySelector('#agent-submit');
+      const execComponents = checkedAgentInputs('agent-exec').map(input => input.dataset.agentExec);
+      const payload = {
+        goal: document.querySelector('#agent-goal-input').value,
+        components: checkedAgentInputs('agent-component').map(input => input.dataset.agentComponent),
+        exec_components: execComponents,
+        max_steps: Number(document.querySelector('#agent-max-steps').value),
+        max_runtime_seconds: Math.round(Number(document.querySelector('#agent-max-minutes').value) * 60),
+      };
+      for (const [key, selector] of [['name', '#agent-name'], ['model', '#agent-model'], ['channel', '#agent-channel']]) {
+        const value = document.querySelector(selector).value.trim();
+        if (value) payload[key] = value;
+      }
+      if (execComponents.length && !confirm(`Allow this agent to run shell commands unattended on ${execComponents.join(', ')}?`)) return;
+      submit.disabled = true; formStatus.textContent = 'Starting agent…';
+      try {
+        const response = await agentRequest('/agents', {method: 'POST', body: JSON.stringify(payload)});
+        if (!response.ok) throw new Error(await skillError(response, `Could not start agent (HTTP ${response.status}).`));
+        const run = await response.json();
+        agentForm.reset(); renderAgentComponents(); formStatus.textContent = '';
+        await loadAgents();
+        await showAgent(run.id);
+      } catch (error) {
+        formStatus.textContent = error.message;
+      } finally {
+        submit.disabled = false;
+      }
+    }
+
+    async function stopAgent() {
+      const id = agentsState.selected;
+      if (!id) return;
+      const response = await agentRequest(`/agents/${encodeURIComponent(id)}/stop`, {method: 'POST', body: '{}'});
+      if (!response.ok) throw new Error(await skillError(response, `Could not stop agent (HTTP ${response.status}).`));
+      agentStatus.textContent = 'Stop requested. The agent stops before its next step; component commands already running may finish first.';
+      await showAgent(id);
+      await loadAgents();
+    }
+
+    async function deleteAgent() {
+      const run = agentsState.run;
+      if (!run || !confirm(`Delete agent run “${run.name}” and its transcript permanently? This cannot be undone.`)) return;
+      const response = await agentRequest(`/agents/${encodeURIComponent(run.id)}`, {method: 'DELETE'});
+      if (!response.ok && response.status !== 404) throw new Error(await skillError(response, `Could not delete agent run (HTTP ${response.status}).`));
+      closeAgent();
+      await loadAgents();
+      agentStatus.textContent = `Deleted ${run.name}.`;
+    }
+
+    async function refreshAgents() {
+      if (agentsState.refreshing || !agentsActive()) return;
+      agentsState.refreshing = true;
+      try {
+        await loadAgents();
+        if (agentsState.selected) await showAgent(agentsState.selected);
+      } catch (error) {
+        agentStatus.textContent = error.message;
+      } finally {
+        agentsState.refreshing = false;
+      }
+    }
+
     function signOut() {
       generation += 1;
       apiKey = '';
@@ -1060,6 +2236,10 @@
       chatList.replaceChildren(); chatHeading.textContent = 'Start a conversation'; chatModel.replaceChildren(new Option('Select a model', '')); updateChatActions();
       apiAddress = '';
       catalogLoaded = false;
+      skills = []; componentSummaries = {}; resetSkillForm(); skillStatus.textContent = ''; document.querySelector('#skill-rows').replaceChildren();
+      board.channels = []; resetBoard(); boardStatus.textContent = '';
+      integrations = []; resetIntegrationForm(); integrationStatus.textContent = ''; renderIntegrations();
+      agentsState.runs = []; agentsState.components = []; agentForm.reset(); agentForm.hidden = true; closeAgent(); agentStatus.textContent = '';
       updateSetupCommand();
       rows.replaceChildren();
       content.hidden = signout.hidden = refresh.hidden = count.hidden = true;
@@ -1070,7 +2250,9 @@
 
     function render(components) {
       rows.replaceChildren();
-      for (const component of components) {
+      setComponentCounts(components);
+      const projects = components.filter(component => (component.type || 'shell') === 'shell');
+      for (const component of projects) {
         const row = document.createElement('tr');
         for (const field of ['name', 'root', 'allow', 'connected_at', 'last_seen']) {
           const cell = document.createElement('td');
@@ -1084,6 +2266,8 @@
               permissions.append(badge);
             }
             cell.append(permissions);
+          } else if ((field.endsWith('_at') || field === 'last_seen') && !component[field]) {
+            cell.textContent = '—';
           } else if (field.endsWith('_at') || field === 'last_seen') {
             const date = new Date(component[field] * 1000);
             const time = document.createElement('time');
@@ -1096,10 +2280,14 @@
           }
           row.append(cell);
         }
+        const summary = document.createElement('td'); summary.className = 'component-summary';
+        summary.dataset.summaryFor = component.name; summary.componentInfo = component;
+        fillSummaryCell(summary, component);
+        row.append(summary);
         rows.append(row);
       }
       count.textContent = `${components.length} connected`;
-      document.querySelector('#empty').hidden = components.length !== 0;
+      document.querySelector('#empty').hidden = projects.length !== 0;
       content.hidden = signout.hidden = refresh.hidden = false;
       login.hidden = true;
       document.body.classList.add('authenticated');
@@ -1139,6 +2327,14 @@
         status(`Updated ${new Date().toLocaleTimeString()}`);
         await loadHistory();
         await loadComponents();
+        try { await loadSummaries(); }
+        catch (error) { status(error.message, true); }
+        try { await loadSummarySettings(); }
+        catch (error) { summaryModelStatus.textContent = error.message; }
+        try { await loadSkills(); }
+        catch (error) { skillStatus.textContent = error.message; }
+        try { await loadIntegrations(); }
+        catch (error) { integrationStatus.textContent = error.message; }
         if (!catalogLoaded) await loadSetup();
         const savedConversation = localStorage.getItem('llm-motherboard-active-conversation');
         if (savedConversation && savedConversation !== activeConversation && conversations.some(item => item.id === savedConversation)) await showConversation(savedConversation);
@@ -1169,6 +2365,32 @@
     componentName.addEventListener('input', updateInstallCommand);
     document.querySelector('#read-only').addEventListener('change', updateInstallCommand);
     connectVSCodeButton.addEventListener('click', connectVSCode);
+    skillForm.addEventListener('submit', event => saveSkill(event).catch(error => skillStatus.textContent = error.message));
+    document.querySelector('#skill-cancel').addEventListener('click', () => { resetSkillForm(); skillStatus.textContent = ''; });
+    integrationForm.addEventListener('submit', event => saveIntegration(event).catch(error => integrationStatus.textContent = error.message));
+    document.querySelector('#integration-type').addEventListener('change', updateIntegrationType);
+    document.querySelector('#integration-add-header').addEventListener('click', () => addIntegrationHeader());
+    document.querySelector('#integration-cancel').addEventListener('click', () => { resetIntegrationForm(); integrationStatus.textContent = ''; });
+    document.querySelector('#integration-test').addEventListener('click', () => { if (editingIntegration) testIntegration(editingIntegration).catch(error => integrationStatus.textContent = error.message); });
+    updateIntegrationType();
+    boardForm.addEventListener('submit', event => sendBoardPost(event).catch(error => boardStatus.textContent = error.message));
+    document.querySelector('#board-input').addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); boardForm.requestSubmit(); }
+    });
+    document.querySelector('#board-delete').addEventListener('click', () => deleteBoardChannel().catch(error => boardStatus.textContent = error.message));
+    document.querySelector('#board-open-channel').addEventListener('submit', event => {
+      event.preventDefault();
+      const input = document.querySelector('#board-channel-name');
+      const name = input.value.trim();
+      if (!/^[A-Za-z0-9._-]{1,64}$/.test(name)) { boardStatus.textContent = 'Channel names use 1-64 letters, numbers, dots, underscores, or hyphens.'; return; }
+      input.value = '';
+      openBoardChannel(name).catch(error => boardStatus.textContent = error.message);
+    });
+    document.querySelector('#agent-new').addEventListener('click', () => openAgentForm());
+    document.querySelector('#agent-cancel').addEventListener('click', () => { agentForm.hidden = true; document.querySelector('#agent-form-status').textContent = ''; closeAgent(); });
+    agentForm.addEventListener('submit', createAgent);
+    document.querySelector('#agent-stop').addEventListener('click', () => stopAgent().catch(error => agentStatus.textContent = error.message));
+    document.querySelector('#agent-delete').addEventListener('click', () => deleteAgent().catch(error => agentStatus.textContent = error.message));
     document.querySelector('#new-chat').addEventListener('click', () => newChat().catch(error => document.querySelector('#chat-status').textContent = error.message));
     chatModel.addEventListener('change', () => { if (activeConversation) saveChatSettings().catch(error => chatStatus.textContent = error.message); });
     document.querySelector('#chat-input').addEventListener('keydown', event => {
@@ -1186,8 +2408,19 @@
         updateInstallCommand();
         updateSetupCommand();
       }
+      syncBoardPolling();
+      if (!document.hidden) refreshAgents();
     });
     addEventListener('hashchange', route);
+    setInterval(() => {
+      // Poll every 2 s while runs are active, otherwise every 10 s.
+      agentsState.ticks = (agentsState.ticks + 1) % 5;
+      const busy = agentsState.runs.some(run => activeAgentStatuses.includes(run.status));
+      if (busy || agentsState.ticks === 0) refreshAgents();
+    }, 2000);
+    setInterval(() => {
+      for (const time of document.querySelectorAll('#board-page [data-board-time]')) time.textContent = relativeTime(Number(time.dataset.boardTime));
+    }, 30000);
     route();
     setInterval(() => { if (!document.hidden) load(); }, 15000);
   </script>

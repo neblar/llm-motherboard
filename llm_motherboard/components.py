@@ -4,6 +4,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 
@@ -36,6 +37,8 @@ class Component:
         self.connected_at = time.time()
         self.last_seen = self.connected_at
         self.revoked = False
+        # Content fingerprint reported by the connector ("" for older connectors).
+        self.fingerprint = ""
         self.__queue: deque[Job] = deque()
         self.__pending: dict[str, Job] = {}
         self.__condition = threading.Condition()
@@ -47,6 +50,7 @@ class Component:
             "allow": sorted(self.allow),
             "connected_at": self.connected_at,
             "last_seen": self.last_seen,
+            "fingerprint": self.fingerprint,
         }
 
     def submit(self, job: Job) -> Job:
@@ -78,7 +82,7 @@ class Component:
                 return None
             return self.__queue.popleft()
 
-    def complete(self, job_id: str, status: int, output: bytes) -> None:
+    def complete(self, job_id: str, status: int, output: bytes) -> Job:
         with self.__condition:
             job = self.__pending.pop(job_id, None)
         if job is None:
@@ -86,6 +90,7 @@ class Component:
         job.status = status
         job.output = output
         job.done.set()
+        return job
 
     def revoke(self) -> None:
         with self.__condition:
@@ -102,8 +107,14 @@ class Component:
 class ComponentRegistry:
     __NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
-    def __init__(self, stale_after_seconds: float) -> None:
+    def __init__(
+        self,
+        stale_after_seconds: float,
+        is_reserved: Callable[[str], bool] | None = None,
+    ) -> None:
         self.__stale_after = stale_after_seconds
+        # Names owned by other component types (e.g. hub-managed integrations).
+        self.__is_reserved = is_reserved
         self.__components: dict[str, Component] = {}
         self.__revoked: dict[str, Component] = {}
         self.__lock = threading.Lock()
@@ -116,6 +127,10 @@ class ComponentRegistry:
         unknown = allow - set(Component.KINDS)
         if not allow or unknown:
             raise ComponentError(400, f"allow must be a subset of {Component.KINDS}")
+        if self.__is_reserved is not None and self.__is_reserved(name):
+            raise ComponentError(
+                409, f"component name {name} is used by an integration component"
+            )
         with self.__lock:
             self.__drop_stale()
             existing = self.__components.get(name)
@@ -168,6 +183,11 @@ class ComponentRegistry:
         with self.__lock:
             self.__drop_stale()
             return [component.describe() for component in self.__components.values()]
+
+    def is_connected(self, name: str) -> bool:
+        with self.__lock:
+            self.__drop_stale()
+            return name in self.__components
 
     def __drop_stale(self) -> None:
         cutoff = time.time() - self.__stale_after

@@ -1,3 +1,4 @@
+import http.client
 import json
 import os
 import secrets
@@ -7,14 +8,98 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
+from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from typing import Any
 
 import yaml
 
+from llm_motherboard.agents import (
+    ACTIVE_STATUSES,
+    DEFAULT_MAX_CONCURRENT,
+    MAX_CONCURRENT_CAP,
+    REPORT_PROGRESS_TOOL,
+    AgentRunner,
+    AgentStore,
+    agent_system_prompt,
+    new_run_id,
+    parse_agent_request,
+)
 from llm_motherboard.components import ComponentError, ComponentRegistry, Job
 from llm_motherboard.history import ChatHistory
+from llm_motherboard.integrations import (
+    HTTP_METHODS,
+    INTEGRATION_TOOLS,
+    MCP_TOOLS,
+    HttpComponent,
+    IntegrationStore,
+    McpComponent,
+    describe_mcp_tools,
+    http_request_tool,
+    make_client,
+    public_config,
+)
+from llm_motherboard.messageboard import MessageBoard, validate_author
+from llm_motherboard.skills import SkillStore
+from llm_motherboard.summaries import SummaryStore, excerpt
+
+
+class ChatProgress:
+    """Throttles live transcript writes and notes when the first token arrived."""
+
+    INTERVAL_SECONDS = 0.15
+
+    def __init__(self, write: Callable[[str], None]) -> None:
+        self.__write = write
+        self.__last_write = float("-inf")
+        self.__pending: str | None = None
+        self.first_token_at: float | None = None
+        self.writes = 0
+
+    def first_token(self) -> None:
+        if self.first_token_at is None:
+            self.first_token_at = time.perf_counter()
+
+    def __call__(self, content: str) -> None:
+        self.first_token()
+        now = time.perf_counter()
+        if now - self.__last_write < self.INTERVAL_SECONDS:
+            self.__pending = content
+            return
+        self.__last_write = now
+        self.__pending = None
+        self.writes += 1
+        self.__write(content)
+
+    def flush(self) -> None:
+        if self.__pending is not None:
+            content, self.__pending = self.__pending, None
+            self.writes += 1
+            self.__write(content)
+
+
+def _elapsed_ms(start: float, end: float | None = None) -> int:
+    return round(((time.perf_counter() if end is None else end) - start) * 1000)
+
+
+@dataclass(frozen=True)
+class ToolPolicy:
+    """Limits what the tools of one model loop may touch.
+
+    ``None`` means no limit beyond each component's own ``allow`` (dashboard
+    chat). Agent runs restrict both sets and add extra tool ``handlers``.
+    """
+
+    components: frozenset[str] | None = None
+    exec_components: frozenset[str] | None = None
+    handlers: Mapping[str, Callable[[Any], str]] = field(default_factory=dict)
+
+    def permits_exec(self, name: str) -> bool:
+        return self.exec_components is None or name in self.exec_components
 
 
 class ComponentHub:
@@ -25,6 +110,59 @@ class ComponentHub:
     __DEFAULT_TIMEOUT_SECONDS = 120.0
     __MAX_TIMEOUT_SECONDS = 3600.0
     __PAIRING_SECONDS = 120
+    __MAX_PARALLEL_TOOLS = 8
+    __CHAT_MAX_ROUNDS = 5
+    __HISTORY_TOOL_CHARS = 2000
+    __METRICS_WINDOW = 50
+    __PROXY_TIMEOUT_SECONDS = 600.0
+    __PROXY_HEADERS = (
+        "Authorization",
+        "x-api-key",
+        "anthropic-version",
+        "anthropic-beta",
+        "x-goog-api-key",
+        "Accept",
+        "User-Agent",
+    )
+    # Automatic summaries send project files to a model, so they are opt-in.
+    __DEFAULT_SUMMARY_INTERVAL = 0.0
+    __SUMMARY_RETRY_SECONDS = 900.0
+    __SUMMARY_FILE_BYTES = 4096
+    __SUMMARY_LISTING_BYTES = 6000
+    __SUMMARY_SNAPSHOT_BYTES = 24 * 1024
+    __SUMMARY_KEY_FILES = (
+        "pyproject.toml",
+        "package.json",
+        "Cargo.toml",
+        "go.mod",
+        "Makefile",
+        "Dockerfile",
+        "compose.yaml",
+    )
+    __SUMMARY_SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__"}
+    __BRIEFING_CHARS = 600
+    __BOARD_TOOLS = frozenset({"board_post", "board_read", "board_list"})
+    __BOARD_TOOL_LIMIT = 20
+    __BOARD_INSTRUCTIONS = (
+        "Use the shared messageboard to coordinate with other agents and "
+        "models: board_list shows channels, board_read reads a channel, and "
+        "board_post posts to one (channels are created on first post). Check "
+        "relevant channels before starting work that others may be doing, and "
+        "post progress or findings that others may need."
+    )
+    __LIST_SUMMARY_CHARS = 300
+    __SUMMARY_PROMPT = (
+        "You summarise software projects that are connected to LLM Motherboard as "
+        "components, so that other AI models and agents can quickly understand what "
+        "each component enables. Base every statement only on the snapshot you are "
+        "given; write 'unknown' instead of guessing. Be concise (under 350 words) "
+        "and use exactly this Markdown structure:\n\n"
+        "<one plain sentence saying what the project is - no heading or bullet>\n\n"
+        "### Capabilities\n- what a model or agent could do or use through this "
+        "component\n\n"
+        "### Entry points\n- key files and commands to build, test, and run it\n\n"
+        "### Caveats\n- limitations, required setup, or permission constraints"
+    )
 
     def __init__(
         self,
@@ -32,14 +170,38 @@ class ComponentHub:
         api_port: int,
         api_keys: list[str],
         history_path: str = ":memory:",
+        summary_model: str | None = None,
+        summary_interval: float = __DEFAULT_SUMMARY_INTERVAL,
+        agent_max_concurrent: int = DEFAULT_MAX_CONCURRENT,
     ) -> None:
         self.__port = port
         self.__api_port = api_port
         self.__api_keys = api_keys
         self.history = ChatHistory(history_path)
+        self.skills = SkillStore(history_path)
+        self.summaries = SummaryStore(history_path)
+        self.board = MessageBoard(history_path)
+        self.agents = AgentStore(history_path)
+        self.integrations = IntegrationStore(history_path)
+        self.__clients: dict[str, HttpComponent | McpComponent] = {}
+        self.__clients_lock = threading.Lock()
+        self.agent_runner = AgentRunner(
+            self.agents, self.board, self.__execute_agent, agent_max_concurrent
+        )
+        self.summary_model = summary_model
+        self.summary_interval = summary_interval
+        # Minimum delay before the scheduler retries a component that failed.
+        self.summary_retry_seconds = self.__SUMMARY_RETRY_SECONDS
+        self.__summary_stop = threading.Event()
+        self.__summary_tick_lock = threading.Lock()
+        self.__summary_thread: threading.Thread | None = None
         self.__pairings: dict[str, dict[str, Any]] = {}
         self.__pairing_lock = threading.Lock()
-        self.registry = ComponentRegistry(self.__STALE_AFTER_SECONDS)
+        self.__chat_samples: deque[dict[str, Any]] = deque(maxlen=self.__METRICS_WINDOW)
+        self.__metrics_lock = threading.Lock()
+        self.registry = ComponentRegistry(
+            self.__STALE_AFTER_SECONDS, self.integrations.exists
+        )
         templates = resources.files("llm_motherboard").joinpath("templates")
         self.__templates = {
             name: templates.joinpath(name).read_text()
@@ -65,7 +227,45 @@ class ComponentHub:
         history_path = (config.get("history") or {}).get("path", ":memory:")
         if not isinstance(history_path, str) or not history_path:
             raise ValueError("history.path must be a non-empty string")
-        return cls(port, api_port, api_keys, history_path)
+        summary_model = section.get("summary-model")
+        if summary_model is not None and (
+            not isinstance(summary_model, str) or not summary_model.strip()
+        ):
+            raise ValueError(f"{cls.__SECTION}.summary-model must be a model id")
+        summary_interval = section.get(
+            "summary-interval", cls.__DEFAULT_SUMMARY_INTERVAL
+        )
+        if (
+            not isinstance(summary_interval, (int, float))
+            or isinstance(summary_interval, bool)
+            or summary_interval < 0
+        ):
+            raise ValueError(
+                f"{cls.__SECTION}.summary-interval must be a non-negative number "
+                "of seconds"
+            )
+        agents = config.get("agents") or {}
+        if not isinstance(agents, dict):
+            raise ValueError("agents must be a mapping")
+        max_concurrent = agents.get("max-concurrent", DEFAULT_MAX_CONCURRENT)
+        if (
+            not isinstance(max_concurrent, int)
+            or isinstance(max_concurrent, bool)
+            or not 1 <= max_concurrent <= MAX_CONCURRENT_CAP
+        ):
+            raise ValueError(
+                "agents.max-concurrent must be an integer from 1 to "
+                f"{MAX_CONCURRENT_CAP}"
+            )
+        return cls(
+            port,
+            api_port,
+            api_keys,
+            history_path,
+            summary_model.strip() if summary_model else None,
+            float(summary_interval),
+            max_concurrent,
+        )
 
     @property
     def port(self) -> int:
@@ -75,15 +275,156 @@ class ComponentHub:
     def poll_seconds(self) -> float:
         return self.__POLL_SECONDS
 
+    def board_wait_seconds(self, requested: Any) -> float:
+        """Clamp a messageboard long-poll wait to the component poll cap."""
+        if requested is None:
+            return 0.0
+        if not isinstance(requested, (int, float)) or isinstance(requested, bool):
+            raise ComponentError(400, "wait must be a number of seconds")
+        return max(0.0, min(float(requested), self.__POLL_SECONDS))
+
+    @classmethod
+    def board_tools(cls) -> list[dict[str, Any]]:
+        """OpenAI tool definitions for the shared messageboard."""
+        channel = {
+            "type": "string",
+            "description": "Channel name: 1-64 letters, numbers, . _ or -",
+        }
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": "board_list",
+                    "description": (
+                        "List shared messageboard channels with post counts and "
+                        "the latest activity."
+                    ),
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "board_read",
+                    "description": (
+                        "Read posts from a messageboard channel, oldest first. "
+                        "Without 'after' returns the most recent posts; with "
+                        "'after' returns posts newer than that post id."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "channel": channel,
+                            "after": {
+                                "type": "integer",
+                                "description": "Only posts with a larger id",
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "description": (
+                                    f"Maximum posts (default and max "
+                                    f"{cls.__BOARD_TOOL_LIMIT})"
+                                ),
+                            },
+                        },
+                        "required": ["channel"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "board_post",
+                    "description": (
+                        "Post a Markdown message to a messageboard channel so "
+                        "other agents and models can see it."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "channel": channel,
+                            "content": {
+                                "type": "string",
+                                "description": "Markdown message (max 16 KB)",
+                            },
+                            "reply_to": {
+                                "type": "integer",
+                                "description": "Id of the post being answered",
+                            },
+                        },
+                        "required": ["channel", "content"],
+                    },
+                },
+            },
+        ]
+
+    def board_instructions(self) -> str:
+        """System prompt line explaining the messageboard tools."""
+        return self.__BOARD_INSTRUCTIONS
+
+    def run_board_tool(self, author: str, name: str, arguments: Any) -> str:
+        """Execute one messageboard tool call as ``author``; return its result.
+
+        ``arguments`` may be a dict or a JSON string. Raises ComponentError for
+        invalid calls, like the component tools do.
+        """
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments or "{}")
+            except json.JSONDecodeError as error:
+                raise ComponentError(400, "invalid board tool arguments") from error
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            raise ComponentError(400, "board tool arguments must be an object")
+        if name == "board_list":
+            return json.dumps({"channels": self.board.channels()})
+        if name == "board_read":
+            limit = arguments.get("limit")
+            if isinstance(limit, int) and not isinstance(limit, bool):
+                limit = min(limit, self.__BOARD_TOOL_LIMIT)
+            elif limit is None:
+                limit = self.__BOARD_TOOL_LIMIT
+            channel = arguments.get("channel")
+            posts = self.board.read(channel, arguments.get("after"), limit)
+            return json.dumps({"channel": channel, "posts": posts})
+        if name == "board_post":
+            post = self.board.post(
+                arguments.get("channel"),
+                author,
+                arguments.get("content"),
+                arguments.get("reply_to"),
+            )
+            return json.dumps({"posted": post})
+        raise ComponentError(400, f"unknown board tool {name}")
+
     def start(self) -> None:
+        # Fails runs left over from a previous process before accepting requests.
+        self.agent_runner.start()
         self.__server = ComponentHubServer(("0.0.0.0", self.__port), self)
         threading.Thread(target=self.__server.serve_forever, daemon=True).start()
+        if self.summary_interval > 0:
+            self.__summary_stop.clear()
+            self.__summary_thread = threading.Thread(
+                target=self.__summary_loop, name="component-summaries", daemon=True
+            )
+            self.__summary_thread.start()
 
     def stop(self) -> None:
+        self.__summary_stop.set()
         if self.__server:
             self.__server.shutdown()
             self.__server.server_close()
+        if self.__summary_thread is not None:
+            self.__summary_thread.join(timeout=5)
+            self.__summary_thread = None
+        self.agent_runner.stop(timeout=5)
         self.history.close()
+        self.skills.close()
+        self.summaries.close()
+        self.board.close()
+        self.agents.close()
+        self.integrations.close()
 
     def is_authorized(self, api_key: str) -> bool:
         return api_key in self.__api_keys
@@ -114,6 +455,645 @@ class ComponentHub:
             ),
         }
 
+    def default_model(
+        self, api_key: str, preferred: str | None = None, purpose: str = "use"
+    ) -> str:
+        """Return ``preferred`` or else the first gateway catalog model."""
+        preferred = (preferred or "").strip()
+        if preferred:
+            return preferred
+        models = self.setup_catalog(api_key)["models"]
+        if not models:
+            raise ComponentError(502, f"gateway has no models to {purpose}")
+        return models[0]
+
+    def skills_system_prompt(self, skills: list[dict[str, Any]] | None = None) -> str:
+        """Return one system prompt block describing every enabled shared skill."""
+        skills = self.skills.enabled() if skills is None else skills
+        if not skills:
+            return ""
+        sections = [
+            "Shared skills configured on LLM Motherboard follow. Apply a skill "
+            "whenever its description matches the task, and ignore skills that are "
+            "not relevant."
+        ]
+        for skill in skills:
+            heading = f"## Skill: {skill['name']}"
+            if skill["description"]:
+                heading += f"\n{skill['description']}"
+            sections.append(f"{heading}\n\n{skill['instructions'].strip()}")
+        return "\n\n".join(sections)
+
+    def __system_block(self, extra_system: str, use_skills: bool) -> str:
+        parts = [
+            extra_system.strip(),
+            self.skills_system_prompt() if use_skills else "",
+        ]
+        return "\n\n".join(part for part in parts if part)
+
+    def apply_skills(
+        self,
+        messages: list[dict[str, Any]],
+        extra_system: str = "",
+        use_skills: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Merge hub instructions and enabled skills into OpenAI chat messages.
+
+        Produces at most one leading system message: an existing one is extended
+        (string or content-part list) rather than competing with a second one.
+        """
+        messages = list(messages)
+        block = self.__system_block(extra_system, use_skills)
+        if not block:
+            return messages
+        first = messages[0] if messages else None
+        if isinstance(first, dict) and first.get("role") == "system":
+            existing = first.get("content")
+            if isinstance(existing, str) and existing:
+                messages[0] = {**first, "content": f"{block}\n\n{existing}"}
+                return messages
+            if isinstance(existing, list):
+                messages[0] = {
+                    **first,
+                    "content": [{"type": "text", "text": block}, *existing],
+                }
+                return messages
+            if not existing:
+                messages[0] = {**first, "content": block}
+                return messages
+        messages.insert(0, {"role": "system", "content": block})
+        return messages
+
+    def apply_skills_anthropic(
+        self, payload: dict[str, Any], use_skills: bool = True
+    ) -> dict[str, Any]:
+        """Merge enabled skills into an Anthropic Messages top-level ``system``."""
+        block = self.__system_block("", use_skills)
+        if not block:
+            return payload
+        system = payload.get("system")
+        if system is None or system == "" or system == []:
+            merged: str | list[Any] = block
+        elif isinstance(system, str):
+            merged = f"{block}\n\n{system}"
+        elif isinstance(system, list):
+            merged = [{"type": "text", "text": block}, *system]
+        else:
+            raise ComponentError(
+                400, "system must be a string or a list of content blocks"
+            )
+        return {**payload, "system": merged}
+
+    def apply_skills_gemini(
+        self, payload: dict[str, Any], use_skills: bool = True
+    ) -> dict[str, Any]:
+        """Merge enabled skills into a Gemini ``systemInstruction``."""
+        block = self.__system_block("", use_skills)
+        if not block:
+            return payload
+        key = (
+            "system_instruction"
+            if "system_instruction" in payload
+            else ("systemInstruction")
+        )
+        existing = payload.get(key)
+        if existing is None:
+            parts: list[Any] = []
+        elif isinstance(existing, str):
+            parts = [{"text": existing}] if existing else []
+        elif isinstance(existing, dict) and isinstance(existing.get("parts", []), list):
+            parts = list(existing.get("parts", []))
+        else:
+            raise ComponentError(
+                400, f"{key} must be a string or a content object with parts"
+            )
+        base = existing if isinstance(existing, dict) else {}
+        return {**payload, key: {**base, "parts": [{"text": block}, *parts]}}
+
+    def apply_skills_payload(
+        self, endpoint: str, payload: dict[str, Any], use_skills: bool = True
+    ) -> dict[str, Any]:
+        """Apply skills to a gateway request body based on its API shape."""
+        if endpoint == "/v1/chat/completions":
+            messages = payload.get("messages")
+            if not isinstance(messages, list):
+                raise ComponentError(400, "messages must be a list")
+            applied = self.apply_skills(messages, use_skills=use_skills)
+            return {**payload, "messages": applied}
+        if endpoint in ("/v1/messages", "/v1/messages/count_tokens"):
+            return self.apply_skills_anthropic(payload, use_skills)
+        if endpoint.startswith("/v1beta/models/") and endpoint.endswith(
+            (":generateContent", ":streamGenerateContent", ":countTokens")
+        ):
+            return self.apply_skills_gemini(payload, use_skills)
+        if endpoint == "/v1/responses":
+            block = self.__system_block("", use_skills)
+            instructions = payload.get("instructions")
+            if not block:
+                return payload
+            if instructions is not None and not isinstance(instructions, str):
+                raise ComponentError(400, "instructions must be a string")
+            merged = f"{block}\n\n{instructions}" if instructions else block
+            return {**payload, "instructions": merged}
+        return payload
+
+    def list_components(self) -> list[dict[str, Any]]:
+        """Connected shell components, each with its stored summary state,
+        followed by the hub-managed integration components."""
+        components = self.registry.list()
+        stored = {item["name"]: item for item in self.summaries.list()}
+        for component in components:
+            summary = stored.get(str(component["name"]))
+            text = summary["summary"] if summary else ""
+            component.update(
+                {
+                    "type": "shell",
+                    "summary": excerpt(text, self.__LIST_SUMMARY_CHARS),
+                    "headline": summary["headline"] if summary else "",
+                    "dirty": bool(summary and summary["dirty"]),
+                    "summarized_at": summary["generated_at"] if summary else None,
+                    "summary_model": summary["model"] if summary else "",
+                    "summary_error": summary["error"] if summary else "",
+                }
+            )
+        for item in self.integration_components():
+            description = item["description"]
+            components.append(
+                {
+                    **item,
+                    "connected_at": item["created_at"],
+                    "last_seen": None,
+                    "fingerprint": "",
+                    "summary": excerpt(description, self.__LIST_SUMMARY_CHARS),
+                    "headline": description.splitlines()[0] if description else "",
+                    "dirty": False,
+                    "summarized_at": None,
+                    "summary_model": "",
+                    "summary_error": "",
+                }
+            )
+        return components
+
+    # Integration components (hub-managed HTTP APIs and MCP servers).
+
+    def __integration_client(self, name: str) -> HttpComponent | McpComponent:
+        config = self.integrations.get(name)
+        with self.__clients_lock:
+            client = self.__clients.get(name)
+            if client is None or client.config["updated_at"] != config["updated_at"]:
+                client = make_client(config)
+                self.__clients[name] = client
+            return client
+
+    def __drop_client(self, name: str) -> None:
+        with self.__clients_lock:
+            self.__clients.pop(name, None)
+
+    def __public_integration(self, config: dict[str, Any]) -> dict[str, Any]:
+        item = public_config(config)
+        if config["type"] == "mcp":
+            with self.__clients_lock:
+                client = self.__clients.get(config["name"])
+            tools = (
+                client.cached_tools
+                if client is not None
+                and client.config["updated_at"] == config["updated_at"]
+                else None
+            )
+            item["tools"] = (
+                None
+                if tools is None
+                else [
+                    {
+                        "name": tool.get("name"),
+                        "description": str(tool.get("description") or ""),
+                    }
+                    for tool in tools
+                ]
+            )
+        return item
+
+    def list_integrations(self) -> list[dict[str, Any]]:
+        """Integration components with secret header values masked."""
+        return [self.__public_integration(item) for item in self.integrations.list()]
+
+    def get_integration(self, name: str) -> dict[str, Any]:
+        return self.__public_integration(self.integrations.get(name))
+
+    def create_integration(self, request: dict[str, Any]) -> dict[str, Any]:
+        name = request.get("name")
+        if isinstance(name, str) and self.registry.is_connected(name):
+            raise ComponentError(
+                409, f"component name {name} is used by a connected shell component"
+            )
+        config = self.integrations.create(request)
+        self.__drop_client(config["name"])
+        return self.__public_integration(config)
+
+    def update_integration(self, name: str, request: dict[str, Any]) -> dict[str, Any]:
+        config = self.integrations.update(name, request)
+        self.__drop_client(name)
+        return self.__public_integration(config)
+
+    def delete_integration(self, name: str) -> None:
+        self.integrations.delete(name)
+        self.__drop_client(name)
+
+    def test_integration(self, name: str) -> dict[str, Any]:
+        """http: GET the base URL; mcp: initialize and list tools."""
+        client = self.__integration_client(name)
+        return {"name": name, "type": client.config["type"], **client.test()}
+
+    def integration_components(self) -> list[dict[str, Any]]:
+        """Integration components shaped like ``/components`` entries."""
+        return [{**item, "root": item["url"]} for item in self.list_integrations()]
+
+    def __integration_context(
+        self, components: list[dict[str, Any]], policy: ToolPolicy
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Tools and system text for the http/mcp components visible to a run."""
+        tools: list[dict[str, Any]] = []
+        sections: list[str] = []
+        methods: set[str] = set()
+        http_lines: list[str] = []
+        for item in components:
+            if item.get("type") != "http":
+                continue
+            name = str(item["name"])
+            allowed = [
+                method
+                for method in item.get("allow_methods", [])
+                if method == "GET" or policy.permits_exec(name)
+            ]
+            if not allowed:
+                continue
+            methods.update(allowed)
+            description = excerpt(item.get("description", ""), self.__BRIEFING_CHARS)
+            http_lines.append(
+                f"- {name} [{', '.join(allowed)}]: {description or 'no description'}"
+            )
+        if http_lines:
+            tools.append(
+                http_request_tool(
+                    [method for method in HTTP_METHODS if method in methods]
+                )
+            )
+            sections.append(
+                "HTTP API components (call them with http_request; paths are "
+                "relative to each component's base URL and authentication is added "
+                "for you; only the listed methods are allowed):\n"
+                + "\n".join(http_lines)
+            )
+        mcp_lines: list[str] = []
+        for item in components:
+            if item.get("type") != "mcp":
+                continue
+            name = str(item["name"])
+            description = excerpt(item.get("description", ""), self.__BRIEFING_CHARS)
+            mcp_lines.append(f"- {name}: {description or 'no description'}")
+            mcp_lines.append(self.__mcp_listing(name))
+        if mcp_lines:
+            tools.extend(MCP_TOOLS)
+            sections.append(
+                "MCP server components (call their tools with mcp_call; "
+                "mcp_list_tools shows full input schemas; * marks required "
+                "arguments):\n" + "\n".join(mcp_lines)
+            )
+        return tools, "\n\n".join(sections)
+
+    def __mcp_listing(self, name: str) -> str:
+        """An MCP component's tools for the system text, from cache only.
+
+        Never waits on the network: without a cached list a background fetch
+        starts and the model is told to call mcp_list_tools for this turn.
+        """
+        try:
+            client = self.__integration_client(name)
+            if not isinstance(client, McpComponent):
+                return "  (tools unavailable)"
+            tools = client.cached_tools
+            if tools is not None:
+                return describe_mcp_tools(tools)
+            failure = client.recent_failure()
+            if failure is not None:
+                return f"  (tool list unavailable: {excerpt(str(failure), 300)})"
+            client.prefetch()
+            return "  (tools loading — call mcp_list_tools)"
+        except Exception as error:  # noqa: BLE001 - never break the chat
+            return f"  (tools unavailable: {type(error).__name__})"
+
+    def __integration_tool(
+        self, tool_name: str, arguments: Any, policy: ToolPolicy
+    ) -> str:
+        if not isinstance(arguments, dict):
+            raise ComponentError(400, "tool arguments must be an object")
+        name = arguments.get("component")
+        if not isinstance(name, str) or not name:
+            raise ComponentError(400, "agent must choose a component")
+        if policy.components is not None and name not in policy.components:
+            raise ComponentError(
+                403, f"component {name} is not permitted for this agent run"
+            )
+        client = self.__integration_client(name)
+        expected = "http" if tool_name == "http_request" else "mcp"
+        if client.config["type"] != expected:
+            raise ComponentError(
+                400, f"component {name} is not an {expected} component"
+            )
+        if isinstance(client, HttpComponent):
+            method = arguments.get("method", "GET")
+            if not isinstance(method, str) or not method.strip():
+                raise ComponentError(400, "method must be an HTTP method")
+            method = method.strip().upper()
+            # Like component_exec, anything that may change state needs an
+            # exec grant in agent runs.
+            if method != "GET" and not policy.permits_exec(name):
+                raise ComponentError(
+                    403,
+                    f"{method} requests to component {name} are not permitted for "
+                    "this agent run (only GET without an exec grant)",
+                )
+            return client.request(
+                method,
+                arguments.get("path"),
+                arguments.get("query"),
+                arguments.get("body"),
+                arguments.get("headers"),
+            )
+        if tool_name == "mcp_list_tools":
+            return client.list_tools_text(arguments.get("refresh") is True)
+        return client.call_tool(arguments.get("tool"), arguments.get("arguments"))
+
+    def component_briefing(self, components: list[dict[str, Any]] | None = None) -> str:
+        """Describe what each connected component enables, for model prompts."""
+        components = self.registry.list() if components is None else components
+        if not components:
+            return ""
+        lines = ["What each connected component enables:"]
+        for component in components:
+            name = str(component.get("name", ""))
+            allow = ", ".join(component.get("allow", []))
+            stored = self.summaries.get(name)
+            if stored and stored["summary"]:
+                text = excerpt(stored["summary"], self.__BRIEFING_CHARS)
+                if stored["dirty"]:
+                    text += " (summary may be out of date)"
+            else:
+                text = "no summary yet; inspect it with the tools if relevant."
+            lines.append(f"- {name} [{allow}]: {text}")
+        return "\n".join(lines)
+
+    def update_fingerprint(self, component: Any, fingerprint: str | None) -> None:
+        """Record a connector-reported content fingerprint; flag changes dirty."""
+        if fingerprint is None:
+            return  # Older connectors never send one.
+        fingerprint = fingerprint.strip()[:128]
+        if not fingerprint or not fingerprint.isprintable():
+            return
+        if fingerprint == component.fingerprint:
+            return
+        component.fingerprint = fingerprint
+        self.summaries.observe_fingerprint(component.name, fingerprint)
+
+    def job_completed(self, name: str, job: Job) -> None:
+        """Flag a component's summary stale after jobs that may change it."""
+        if (job.kind == "write" and job.status == 0) or job.kind == "exec":
+            self.summaries.mark_dirty(name, f"{job.kind} job")
+
+    def mark_summary_dirty(self, name: str, reason: str = "") -> dict[str, Any]:
+        summarized = self.summaries.mark_dirty(name, reason[:200] or "requested")
+        return {"name": name, "dirty": True, "summarized": summarized}
+
+    def summary_settings(self) -> dict[str, Any]:
+        """Which model summaries use, and where that choice comes from."""
+        selected = self.summaries.model()
+        if selected:
+            source = "dashboard"
+        elif self.summary_model:
+            source = "config"
+        else:
+            source = "catalog"
+        return {
+            "model": selected,
+            "config_model": self.summary_model,
+            "source": source,
+        }
+
+    def set_summary_model(self, model: Any) -> dict[str, Any]:
+        """Choose the summary model; ``None`` or "" falls back to config/catalog."""
+        if model is not None and not isinstance(model, str):
+            raise ComponentError(400, "model must be a string or null")
+        model = (model or "").strip()
+        if len(model) > 200 or any(ord(char) < 32 for char in model):
+            raise ComponentError(400, "model must be a model id")
+        self.summaries.set_model(model or None)
+        return self.summary_settings()
+
+    def get_summary(self, name: str) -> dict[str, Any]:
+        summary = self.summaries.get(name)
+        if summary is None:
+            raise ComponentError(404, f"component {name} has never been summarized")
+        return summary
+
+    def summarize_component(
+        self, name: str, api_key: str, model: str | None = None
+    ) -> dict[str, Any]:
+        """Generate and store a summary of a connected component.
+
+        The snapshot is gathered through the component itself (list + read jobs),
+        so only what its ``allow`` permits is used. Failures are recorded on the
+        stored summary, which keeps its previous text.
+        """
+        if self.integrations.exists(name):
+            raise ComponentError(
+                400,
+                f"component {name} is an integration; its description is its "
+                "briefing",
+            )
+        component = self.registry.get(name)
+        if "read" not in component.allow:
+            raise ComponentError(
+                403, f"component {name} does not allow read, so it cannot be summarized"
+            )
+        fingerprint = component.fingerprint
+        generation = self.summaries.begin_generation(name)
+        try:
+            snapshot = self.__component_snapshot(component)
+            model = self.default_model(
+                api_key,
+                (model or "").strip() or self.summaries.model() or self.summary_model,
+                "summarize with",
+            )
+            response = self.__api(
+                "chat/completions",
+                api_key,
+                {
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": self.__SUMMARY_PROMPT},
+                        {"role": "user", "content": snapshot},
+                    ],
+                    "stream": False,
+                },
+            )
+            content = self.__completion_message(response).get("content")
+            if not isinstance(content, str) or not content.strip():
+                raise ComponentError(502, "gateway returned an empty summary")
+        except ComponentError as error:
+            self.summaries.record_error(name, str(error))
+            raise
+        self.summaries.save(name, content, fingerprint, model, generation)
+        if (component.fingerprint or "") != (fingerprint or ""):
+            # The content changed while the summary was being generated.
+            self.summaries.mark_dirty(name, "content changed")
+        return self.get_summary(name)
+
+    def __component_snapshot(self, component: Any) -> str:
+        root = os.path.normpath(component.root)
+        job = component.submit(Job("list", ".", b"", self.timeout(None)))
+        if job.status != 0:
+            raise ComponentError(
+                502,
+                "component could not list its files: "
+                + job.output.decode("utf-8", "replace")[:500],
+            )
+        files: list[str] = []
+        for line in job.output.decode("utf-8", "replace").splitlines():
+            path = line.strip()
+            if not path:
+                continue
+            if os.path.isabs(path):
+                path = os.path.relpath(os.path.normpath(path), root)
+            path = path.removeprefix("./")
+            if path.startswith("..") or set(path.split("/")) & self.__SUMMARY_SKIP_DIRS:
+                continue
+            files.append(path)
+        files.sort()
+        top_level = [path for path in files if "/" not in path]
+        readmes = sorted(
+            (path for path in top_level if path.lower().startswith("readme")),
+            key=lambda path: (path.lower() != "readme.md", path),
+        )
+        wanted = readmes[:1] + [
+            path for path in self.__SUMMARY_KEY_FILES if path in top_level
+        ]
+        listing = "\n".join(files)
+        if len(listing) > self.__SUMMARY_LISTING_BYTES:
+            listing = listing[: self.__SUMMARY_LISTING_BYTES] + "\n… (truncated)"
+        sections = [
+            f"Component: {component.name}\nProject root: {component.root}\n"
+            f"Permissions granted to the motherboard: {', '.join(sorted(component.allow))}",
+            f"## Files (top two levels)\n{listing or '(no files)'}",
+        ]
+        used = sum(len(section) for section in sections)
+        for path in wanted:
+            budget = min(
+                self.__SUMMARY_FILE_BYTES, self.__SUMMARY_SNAPSHOT_BYTES - used
+            )
+            if budget <= 200:
+                break
+            read = component.submit(Job("read", path, b"", self.timeout(None)))
+            if read.status != 0:
+                continue
+            text = read.output[:budget].decode("utf-8", "ignore")
+            if len(read.output) > budget:
+                text += "\n… (truncated)"
+            section = f"## File: {path}\n```\n{text}\n```"
+            sections.append(section)
+            used += len(section)
+        return "\n\n".join(sections)
+
+    def run_summary_tick(self) -> list[dict[str, str]]:
+        """Regenerate missing or dirty summaries of connected components.
+
+        Runs one generation at a time; components whose last attempt failed are
+        retried only after ``summary_retry_seconds``. Returns what was attempted.
+        """
+        if not self.__api_keys or not self.__summary_tick_lock.acquire(blocking=False):
+            return []
+        attempted: list[dict[str, str]] = []
+        try:
+            for component in sorted(self.registry.list(), key=lambda c: c["name"]):
+                if self.__summary_stop.is_set():
+                    break
+                name = str(component["name"])
+                # Integration components (http/mcp) are never summarized: their
+                # description and tool list serve as the briefing.
+                if component.get("type", "shell") != "shell":
+                    continue
+                if "read" not in component.get("allow", []):
+                    continue
+                stored = self.summaries.get(name)
+                if stored and stored["summary"] and not stored["dirty"]:
+                    continue
+                if (
+                    stored
+                    and stored["error_at"]
+                    and time.time() - stored["error_at"] < self.summary_retry_seconds
+                ):
+                    continue
+                try:
+                    self.summarize_component(name, self.__api_keys[0])
+                    attempted.append({"name": name, "status": "complete"})
+                except ComponentError as error:
+                    attempted.append(
+                        {"name": name, "status": "error", "error": str(error)}
+                    )
+        finally:
+            self.__summary_tick_lock.release()
+        return attempted
+
+    def __summary_loop(self) -> None:
+        while not self.__summary_stop.wait(self.summary_interval):
+            try:
+                self.run_summary_tick()
+            except Exception:  # noqa: BLE001 - keep the scheduler alive
+                pass
+
+    def proxy_gateway(
+        self,
+        method: str,
+        path: str,
+        headers: Any,
+        body: bytes,
+        use_skills: bool = True,
+    ) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse, int]:
+        """Forward one request to the gateway with shared skills applied.
+
+        Returns the open connection and response so the caller can relay the
+        body incrementally; the caller must close the connection.
+        """
+        endpoint = "/" + urllib.parse.urlsplit(path).path.strip("/")
+        applied = len(self.skills.enabled()) if use_skills else 0
+        data: bytes | None = None
+        if method == "POST":
+            try:
+                payload = json.loads(body or b"{}")
+            except json.JSONDecodeError as error:
+                raise ComponentError(400, f"invalid JSON body: {error}") from error
+            if not isinstance(payload, dict):
+                raise ComponentError(400, "JSON body must be an object")
+            payload = self.apply_skills_payload(endpoint, payload, use_skills)
+            data = json.dumps(payload).encode()
+        forward = {
+            name: value
+            for name in self.__PROXY_HEADERS
+            if (value := headers.get(name)) is not None
+        }
+        if data is not None:
+            forward["Content-Type"] = "application/json"
+            forward["Content-Length"] = str(len(data))
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.__api_port, timeout=self.__PROXY_TIMEOUT_SECONDS
+        )
+        try:
+            connection.request(method, path, body=data, headers=forward)
+            response = connection.getresponse()
+        except (OSError, http.client.HTTPException) as error:
+            connection.close()
+            raise ComponentError(502, "gateway API is unavailable") from error
+        return connection, response, applied
+
     def complete_chat(
         self,
         api_key: str,
@@ -124,53 +1104,122 @@ class ComponentHub:
             conversation = self.history.get(conversation_id)
         except KeyError as error:
             raise ComponentError(404, "conversation not found") from error
+        if conversation_id in self.agents.conversation_ids():
+            raise ComponentError(
+                409, "this conversation belongs to an agent run; use /agents"
+            )
         model = model if model is not None else conversation["model"]
         if not model.strip():
             raise ComponentError(400, "model is required")
+        self.__run_model_loop(
+            api_key,
+            conversation,
+            model,
+            components=self.registry.list() + self.integration_components(),
+            author=f"chat:{conversation_id}",
+            board_note=f" In this chat you post as chat:{conversation_id}.",
+        )
+        return self.history.get(conversation_id)
+
+    def __run_model_loop(
+        self,
+        api_key: str,
+        conversation: dict[str, Any],
+        model: str,
+        *,
+        components: list[dict[str, Any]],
+        author: str,
+        board_note: str,
+        policy: ToolPolicy | None = None,
+        max_rounds: int = __CHAT_MAX_ROUNDS,
+        extra_system: str = "",
+        extra_tools: list[dict[str, Any]] | None = None,
+        checkpoint: Callable[[], None] | None = None,
+        on_round: Callable[[int], None] | None = None,
+        exhausted_message: str = "assistant exceeded the maximum tool-call rounds",
+        record_metrics: bool = True,
+    ) -> str:
+        """Run the model <-> tool loop on a stored conversation.
+
+        Shared by dashboard chat and agent runs. Progress (statuses, live
+        streaming, tool steps, timings) is written to the conversation; the
+        final assistant reply is appended to it and returned. ``checkpoint`` is
+        called before every model call and tool batch and may raise to stop.
+        """
+        conversation_id = conversation["id"]
+        policy = policy or ToolPolicy()
+        started = time.perf_counter()
+        rounds: list[dict[str, Any]] = []
+        timings: dict[str, Any] = {"rounds": rounds}
+        outcome = "error"
         live_id = self.history.append_live_status(
             conversation_id,
             json.dumps({"status": "thinking", "model": model}),
         )
 
-        gateway_messages: list[dict[str, Any]] = []
-        for item in conversation["messages"]:
-            if item["role"] in {"status", "live"}:
-                continue
-            if item["role"] == "tool":
-                try:
-                    detail = json.loads(item["content"])
-                except json.JSONDecodeError:
-                    detail = {"result": item["content"]}
-                gateway_messages.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "Component tool result:\n"
-                            + str(detail.get("result", ""))[:20000]
-                        ),
-                    }
-                )
-            else:
-                gateway_messages.append(
-                    {"role": item["role"], "content": item["content"]}
-                )
-        tools, tool_instructions = self.__chat_tool_context(self.registry.list())
-        if tools:
-            gateway_messages.insert(
-                0,
-                {
-                    "role": "system",
-                    "content": (
-                        "Use connected component tools when useful. "
-                        + tool_instructions
-                        + " If no component is specified, choose the most relevant one "
-                        "based on the user's request. Do not claim capabilities beyond "
-                        "the tools available in this chat."
-                    ),
-                },
-            )
         try:
-            for round_index in range(5):
+            # Context building may fail too (e.g. a hostile integration);
+            # the handlers below then clean up the live row.
+            tools, tool_instructions = self.__chat_tool_context(
+                components, policy.exec_components
+            )
+            # Only brief on components the tools can actually use.
+            usable = [
+                item
+                for item in components
+                if "read" in item.get("allow", [])
+                or (
+                    "exec" in item.get("allow", [])
+                    and policy.permits_exec(str(item.get("name", "")))
+                )
+            ]
+            briefing = self.component_briefing(usable) if usable else ""
+            integration_tools, integration_text = self.__integration_context(
+                components, policy
+            )
+            component_text = "\n\n".join(
+                part
+                for part in (
+                    (
+                        (
+                            "Use connected component tools when useful. "
+                            + tool_instructions
+                            + " If no component is specified, choose the most relevant "
+                            "one based on the user's request. Do not claim capabilities "
+                            "beyond the tools available in this chat."
+                            + (f"\n\n{briefing}" if briefing else "")
+                        )
+                        if tools
+                        else ""
+                    ),
+                    integration_text,
+                )
+                if part
+            )
+            # Messageboard tools are always available, with or without components.
+            tools = [
+                *tools,
+                *integration_tools,
+                *self.board_tools(),
+                *(extra_tools or []),
+            ]
+            gateway_messages = self.apply_skills(
+                self.__history_messages(conversation["messages"]),
+                "\n\n".join(
+                    part
+                    for part in (
+                        extra_system.strip(),
+                        component_text,
+                        self.board_instructions() + board_note,
+                    )
+                    if part
+                ),
+            )
+            for round_index in range(max_rounds):
+                if checkpoint is not None:
+                    checkpoint()
+                if on_round is not None:
+                    on_round(round_index + 1)
                 self.history.append_status(
                     conversation_id,
                     json.dumps(
@@ -184,14 +1233,11 @@ class ComponentHub:
                 payload: dict[str, Any] = {
                     "model": model,
                     "messages": gateway_messages,
-                    "stream": False,
                 }
                 if tools:
                     payload["tools"] = tools
                     payload["tool_choice"] = "auto"
-                message = self.__stream_completion(
-                    api_key,
-                    payload,
+                progress = ChatProgress(
                     lambda content: self.history.update_live_status(
                         conversation_id,
                         live_id,
@@ -202,8 +1248,20 @@ class ComponentHub:
                                 "content": content[-12000:],
                             }
                         ),
-                    ),
+                    )
                 )
+                round_started = time.perf_counter()
+                round_timing: dict[str, Any] = {"round": round_index + 1}
+                rounds.append(round_timing)
+                try:
+                    message = self.__stream_completion(api_key, payload, progress)
+                finally:
+                    progress.flush()
+                    round_timing["model_ms"] = _elapsed_ms(round_started)
+                    if progress.first_token_at is not None:
+                        round_timing["ttft_ms"] = _elapsed_ms(
+                            round_started, progress.first_token_at
+                        )
                 calls = message.get("tool_calls")
                 if not calls:
                     content = message.get("content")
@@ -211,16 +1269,22 @@ class ComponentHub:
                         raise ComponentError(
                             502, "gateway returned an invalid chat completion"
                         )
+                    timings["total_ms"] = _elapsed_ms(started)
                     self.history.append_status(
                         conversation_id,
-                        json.dumps({"status": "complete", "model": model}),
+                        json.dumps(
+                            {"status": "complete", "model": model, "timings": timings}
+                        ),
                     )
                     self.history.delete_live_status(conversation_id, live_id)
                     self.history.append(
                         conversation_id, [("assistant", content)], model=model
                     )
-                    return self.history.get(conversation_id)
+                    outcome = "complete"
+                    return content
                 gateway_messages.append(message)
+                if checkpoint is not None:
+                    checkpoint()
                 tool_details = [
                     {
                         "name": call.get("function", {}).get("name", "workspace tool"),
@@ -241,8 +1305,16 @@ class ComponentHub:
                         }
                     ),
                 )
-                self.__run_agent_tools(conversation_id, calls, gateway_messages)
-            raise ComponentError(502, "assistant exceeded the maximum tool-call rounds")
+                tools_started = time.perf_counter()
+                round_timing["tool_ms"] = self.__run_agent_tools(
+                    conversation_id,
+                    calls,
+                    gateway_messages,
+                    author=author,
+                    policy=policy,
+                )
+                round_timing["tool_wall_ms"] = _elapsed_ms(tools_started)
+            raise ComponentError(502, exhausted_message)
         except ComponentError as error:
             self.history.delete_live_status(conversation_id, live_id)
             self.history.append_status(
@@ -263,14 +1335,237 @@ class ComponentHub:
                 ),
             )
             raise
+        finally:
+            timings.setdefault("total_ms", _elapsed_ms(started))
+            if record_metrics:
+                self.__record_chat_sample(model, outcome, timings)
+
+    def list_agents(self) -> list[dict[str, Any]]:
+        """Agent runs, newest first."""
+        return [self.agent_runner.describe(run) for run in self.agents.list()]
+
+    def get_agent(self, run_id: str) -> dict[str, Any]:
+        """One agent run including its conversation transcript (if any)."""
+        run = self.agent_runner.describe(self.agents.get(run_id))
+        try:
+            run["conversation"] = self.history.get(run["conversation_id"])
+        except KeyError:
+            run["conversation"] = None
+        return run
+
+    def create_agent(self, api_key: str, request: dict[str, Any]) -> dict[str, Any]:
+        """Validate and queue a new agent run started with ``api_key``.
+
+        The key is only kept in memory while the run is queued or running.
+        """
+        connected = {
+            str(item["name"]): set(item.get("allow", []))
+            for item in self.registry.list() + self.integration_components()
+        }
+        fields = parse_agent_request(request, connected)
+        model = self.default_model(api_key, fields["model"], "run agents with")
+        run_id = new_run_id()
+        conversation = self.history.create(
+            f"Agent: {fields['name']}"[:120], "agent", model
+        )
+        self.history.append(conversation["id"], [("user", fields["goal"])])
+        run = self.agents.create(
+            {
+                **fields,
+                "id": run_id,
+                "model": model,
+                "channel": fields["channel"] or f"agent-{run_id[:8]}",
+                "conversation_id": conversation["id"],
+            }
+        )
+        try:
+            self.agent_runner.enqueue(run_id, api_key)
+        except ComponentError as error:
+            self.agents.update(
+                run_id, status="failed", error=str(error), finished_at=time.time()
+            )
+            raise
+        return self.agent_runner.describe(run)
+
+    def stop_agent(self, run_id: str) -> dict[str, Any]:
+        """Stop a queued run now, or a running one before its next step."""
+        return self.agent_runner.request_stop(run_id)
+
+    def delete_agent(self, run_id: str) -> None:
+        """Delete a finished agent run and its conversation."""
+        run = self.agents.get(run_id)
+        if self.agent_runner.is_active(run_id) or run["status"] in ACTIVE_STATUSES:
+            raise ComponentError(
+                409, f"agent run {run_id} is {run['status']}; stop it first"
+            )
+        try:
+            self.history.delete(run["conversation_id"])
+        except KeyError:
+            pass
+        self.agents.delete(run_id)
+
+    def __execute_agent(
+        self,
+        run: dict[str, Any],
+        api_key: str,
+        checkpoint: Callable[[], None],
+        on_step: Callable[[int], None],
+    ) -> str:
+        allowed = set(run["components"])
+        # Components that disconnected since the run was created are not offered.
+        components = [
+            item
+            for item in self.registry.list() + self.integration_components()
+            if str(item["name"]) in allowed
+        ]
+        kinds = {str(item["name"]): item.get("type", "shell") for item in components}
+        try:
+            conversation = self.history.get(run["conversation_id"])
+        except KeyError as error:
+            raise ComponentError(404, "the agent conversation was deleted") from error
+        author = f"agent:{run['id']}"
+        policy = ToolPolicy(
+            frozenset(run["components"]),
+            frozenset(run["exec_components"]),
+            {
+                "report_progress": lambda arguments: self.__report_progress(
+                    run, arguments
+                )
+            },
+        )
+        return self.__run_model_loop(
+            api_key,
+            conversation,
+            run["model"],
+            components=components,
+            author=author,
+            board_note=(
+                f" You post as {author}; your own channel is {run['channel']}."
+            ),
+            policy=policy,
+            max_rounds=run["max_steps"],
+            extra_system=agent_system_prompt(run, kinds),
+            extra_tools=[REPORT_PROGRESS_TOOL],
+            checkpoint=checkpoint,
+            on_round=on_step,
+            exhausted_message=(
+                f"step budget exceeded: the run used all of its {run['max_steps']} "
+                "steps without a final report"
+            ),
+            record_metrics=False,
+        )
+
+    def __report_progress(self, run: dict[str, Any], arguments: Any) -> str:
+        message = arguments.get("message") if isinstance(arguments, dict) else None
+        if not isinstance(message, str) or not message.strip():
+            raise ComponentError(400, "message must be a non-empty string")
+        post = self.board.post(
+            run["channel"],
+            f"agent:{run['id']}",
+            message,
+            metadata={"agent_run": run["id"], "kind": "progress"},
+        )
+        return json.dumps({"posted": {"id": post["id"], "channel": post["channel"]}})
+
+    def __record_chat_sample(
+        self, model: str, outcome: str, timings: dict[str, Any]
+    ) -> None:
+        rounds = timings["rounds"]
+        ttfts = [item["ttft_ms"] for item in rounds if "ttft_ms" in item]
+        sample = {
+            "at": time.time(),
+            "model": model,
+            "outcome": outcome,
+            "total_ms": timings["total_ms"],
+            "rounds": len(rounds),
+            "ttft_ms": ttfts[0] if ttfts else None,
+            "model_ms": sum(item.get("model_ms", 0) for item in rounds),
+            "tool_ms": sum(item.get("tool_wall_ms", 0) for item in rounds),
+            "tool_calls": sum(len(item.get("tool_ms", [])) for item in rounds),
+        }
+        with self.__metrics_lock:
+            self.__chat_samples.append(sample)
+
+    def chat_metrics(self) -> dict[str, Any]:
+        with self.__metrics_lock:
+            samples = list(self.__chat_samples)
+
+        def average(values: list[float]) -> float | None:
+            return round(sum(values) / len(values), 1) if values else None
+
+        def percentile(values: list[int], fraction: float) -> int | None:
+            if not values:
+                return None
+            ordered = sorted(values)
+            return ordered[min(len(ordered) - 1, int(fraction * len(ordered)))]
+
+        totals = [item["total_ms"] for item in samples]
+        ttfts = [item["ttft_ms"] for item in samples if item["ttft_ms"] is not None]
+        return {
+            "window": self.__METRICS_WINDOW,
+            "count": len(samples),
+            "errors": sum(item["outcome"] != "complete" for item in samples),
+            "total_ms": {
+                "p50": percentile(totals, 0.5),
+                "p95": percentile(totals, 0.95),
+                "avg": average(totals),
+            },
+            "avg_ttft_ms": average(ttfts),
+            "avg_model_ms": average([item["model_ms"] for item in samples]),
+            "avg_tool_ms": average([item["tool_ms"] for item in samples]),
+            "avg_rounds": average([item["rounds"] for item in samples]),
+            "avg_tool_calls": average([item["tool_calls"] for item in samples]),
+            "recent": samples[-10:],
+        }
+
+    @classmethod
+    def __history_messages(cls, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Rebuild gateway messages from stored history.
+
+        Tool results from earlier turns already informed the assistant reply that
+        followed them, so only a short excerpt is resent to keep prompts small.
+        """
+        messages: list[dict[str, Any]] = []
+        for item in items:
+            if item["role"] in {"status", "live"}:
+                continue
+            if item["role"] == "tool":
+                try:
+                    detail = json.loads(item["content"])
+                except json.JSONDecodeError:
+                    detail = {"result": item["content"]}
+                if not isinstance(detail, dict):
+                    detail = {"result": item["content"]}
+                if detail.get("status") == "running":
+                    # Every call stores a "running" record followed by a final one.
+                    continue
+                result = str(detail.get("result", ""))
+                if len(result) > cls.__HISTORY_TOOL_CHARS:
+                    result = (
+                        result[: cls.__HISTORY_TOOL_CHARS]
+                        + f"\n… [{len(result) - cls.__HISTORY_TOOL_CHARS} more "
+                        "characters omitted from an earlier turn]"
+                    )
+                messages.append(
+                    {"role": "user", "content": "Component tool result:\n" + result}
+                )
+            else:
+                messages.append({"role": item["role"], "content": item["content"]})
+        return messages
 
     @classmethod
     def __chat_tool_context(
         cls,
         components: list[dict[str, Any]],
+        exec_names: frozenset[str] | None = None,
     ) -> tuple[list[dict[str, Any]], str]:
         readable = [item for item in components if "read" in item.get("allow", [])]
-        executable = [item for item in components if "exec" in item.get("allow", [])]
+        executable = [
+            item
+            for item in components
+            if "exec" in item.get("allow", [])
+            and (exec_names is None or item["name"] in exec_names)
+        ]
         instructions: list[str] = []
         if readable:
             instructions.append(
@@ -388,118 +1683,186 @@ class ComponentHub:
         conversation_id: str,
         calls: list[Any],
         gateway_messages: list[dict[str, Any]],
-    ) -> None:
-        for call in calls:
-            if not isinstance(call, dict):
-                raise ComponentError(502, "agent returned an invalid tool call")
-            function = call.get("function") or {}
-            if not isinstance(function, dict):
-                raise ComponentError(502, "agent returned an invalid tool function")
-            tool_name = function.get("name")
-            try:
-                arguments = json.loads(function.get("arguments") or "{}")
-            except json.JSONDecodeError as error:
-                raise ComponentError(
-                    502, "agent returned invalid tool arguments"
-                ) from error
-            path = arguments.get("path") if isinstance(arguments, dict) else None
-            component_name = (
-                arguments.get("component") if isinstance(arguments, dict) else None
+        author: str | None = None,
+        policy: ToolPolicy | None = None,
+    ) -> list[int]:
+        """Run one round of tool calls and return each call's duration in ms.
+
+        Independent calls run concurrently (components handle jobs in parallel),
+        but history records and gateway messages are always written in call order.
+        """
+        prepared = [self.__parse_tool_call(call) for call in calls]
+        for tool in prepared:
+            tool["author"] = author or f"chat:{conversation_id}"
+            tool["policy"] = policy or ToolPolicy()
+        for tool in prepared:
+            self.history.append_tool_activity(
+                conversation_id,
+                json.dumps({**self.__tool_record(tool), "status": "running"}),
             )
-            activity = json.dumps(
+        if len(prepared) <= 1:
+            outcomes: Iterator[tuple[str, str, int]] = map(
+                self.__execute_tool, prepared
+            )
+            return self.__record_tool_outcomes(
+                conversation_id, prepared, outcomes, gateway_messages
+            )
+        workers = min(len(prepared), self.__MAX_PARALLEL_TOOLS)
+        with ThreadPoolExecutor(workers, thread_name_prefix="chat-tool") as pool:
+            futures = [pool.submit(self.__execute_tool, tool) for tool in prepared]
+            return self.__record_tool_outcomes(
+                conversation_id,
+                prepared,
+                (future.result() for future in futures),
+                gateway_messages,
+            )
+
+    def __record_tool_outcomes(
+        self,
+        conversation_id: str,
+        prepared: list[dict[str, Any]],
+        outcomes: Iterator[tuple[str, str, int]],
+        gateway_messages: list[dict[str, Any]],
+    ) -> list[int]:
+        durations: list[int] = []
+        for tool, (status, result, duration_ms) in zip(prepared, outcomes):
+            durations.append(duration_ms)
+            self.history.append_tool_activity(
+                conversation_id,
+                json.dumps(
+                    {
+                        **self.__tool_record(tool),
+                        "status": status,
+                        "result": result,
+                        "duration_ms": duration_ms,
+                    }
+                ),
+            )
+            gateway_messages.append(
                 {
-                    "tool_call_id": call.get("id", ""),
-                    "name": tool_name,
-                    "component": component_name,
-                    "arguments": arguments,
-                    "status": "running",
+                    "role": "tool",
+                    "tool_call_id": tool["id"],
+                    "content": (
+                        result
+                        if status == "complete"
+                        else f"Workspace tool failed: {result}"
+                    ),
                 }
             )
-            self.history.append_tool_activity(conversation_id, activity)
-            try:
-                if tool_name not in {"list_files", "read_file", "component_exec"}:
-                    raise ComponentError(400, "agent requested an unsupported tool")
-                if not isinstance(component_name, str) or not component_name:
-                    raise ComponentError(400, "agent must choose a connected component")
-                component = self.registry.get(component_name)
-                if tool_name == "component_exec":
-                    job = self.__exec_job(component_name, component, arguments)
-                elif "read" not in component.allow:
-                    raise ComponentError(
-                        403, f"component {component_name} does not allow read"
-                    )
-                else:
-                    if (
-                        not isinstance(path, str)
-                        or not path
-                        or len(path) > 1024
-                        or any(ord(char) < 32 for char in path)
-                    ):
-                        raise ComponentError(
-                            400, "agent tool paths must remain inside the component"
-                        )
-                    root = os.path.normpath(component.root)
-                    candidate = os.path.normpath(
-                        path if os.path.isabs(path) else os.path.join(root, path)
-                    )
-                    if candidate != root and not candidate.startswith(root + os.sep):
-                        raise ComponentError(
-                            400, "agent tool paths must remain inside the component"
-                        )
-                    path = os.path.relpath(candidate, root) or "."
-                    arguments["path"] = path
-                    if tool_name == "list_files":
-                        safe_path = "." if path == "." else f"./{path}"
-                        job = component.submit(
-                            Job("list", safe_path, b"", self.timeout(None))
-                        )
-                    else:
-                        job = component.submit(
-                            Job("read", path, b"", self.timeout(None))
-                        )
-                result = job.output.decode("utf-8", "replace")[:20000]
-                job_status = getattr(job, "status", 0)
-                if job_status != 0:
-                    raise ComponentError(
-                        502,
-                        f"component {component_name} returned exit status "
-                        f"{job_status}: {result or 'no error details provided'}",
-                    )
-                tool_id = call.get("id", "")
-                tool_record = json.dumps(
-                    {
-                        "tool_call_id": call.get("id", ""),
-                        "name": tool_name,
-                        "component": component_name,
-                        "arguments": arguments,
-                        "status": "complete",
-                        "result": result,
-                    }
-                )
-                self.history.append_tool_activity(conversation_id, tool_record)
-            except ComponentError as error:
-                tool_record = json.dumps(
-                    {
-                        "tool_call_id": call.get("id", ""),
-                        "name": tool_name,
-                        "component": component_name,
-                        "arguments": arguments,
-                        "status": "error",
-                        "result": str(error),
-                    }
-                )
-                self.history.append_tool_activity(conversation_id, tool_record)
-                gateway_messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call.get("id", ""),
-                        "content": f"Workspace tool failed: {error}",
-                    }
-                )
-                continue
-            gateway_messages.append(
-                {"role": "tool", "tool_call_id": tool_id, "content": result}
+        return durations
+
+    @staticmethod
+    def __parse_tool_call(call: Any) -> dict[str, Any]:
+        if not isinstance(call, dict):
+            raise ComponentError(502, "agent returned an invalid tool call")
+        function = call.get("function") or {}
+        if not isinstance(function, dict):
+            raise ComponentError(502, "agent returned an invalid tool function")
+        try:
+            arguments = json.loads(function.get("arguments") or "{}")
+        except json.JSONDecodeError as error:
+            raise ComponentError(
+                502, "agent returned invalid tool arguments"
+            ) from error
+        return {
+            "id": call.get("id", ""),
+            "name": function.get("name"),
+            "component": (
+                arguments.get("component") if isinstance(arguments, dict) else None
+            ),
+            "arguments": arguments,
+        }
+
+    @staticmethod
+    def __tool_record(tool: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "tool_call_id": tool["id"],
+            "name": tool["name"],
+            "component": tool["component"],
+            "arguments": tool["arguments"],
+        }
+
+    def __execute_tool(self, tool: dict[str, Any]) -> tuple[str, str, int]:
+        started = time.perf_counter()
+        try:
+            result = self.__tool_result(tool)
+        except ComponentError as error:
+            return "error", str(error), _elapsed_ms(started)
+        except Exception as error:  # noqa: BLE001 - let the model react
+            return (
+                "error",
+                f"internal tool error: {type(error).__name__}",
+                _elapsed_ms(started),
             )
+        return "complete", result, _elapsed_ms(started)
+
+    def __tool_result(self, tool: dict[str, Any]) -> str:
+        tool_name = tool["name"]
+        policy: ToolPolicy = tool.get("policy") or ToolPolicy()
+        handler = policy.handlers.get(tool_name)
+        if handler is not None:
+            return handler(tool["arguments"])
+        if tool_name in self.__BOARD_TOOLS:
+            return self.run_board_tool(tool["author"], tool_name, tool["arguments"])
+        if tool_name in INTEGRATION_TOOLS:
+            return self.__integration_tool(tool_name, tool["arguments"], policy)
+        component_name = tool["component"]
+        arguments = tool["arguments"]
+        path = arguments.get("path") if isinstance(arguments, dict) else None
+        if tool_name not in {"list_files", "read_file", "component_exec"}:
+            raise ComponentError(400, "agent requested an unsupported tool")
+        if not isinstance(component_name, str) or not component_name:
+            raise ComponentError(400, "agent must choose a connected component")
+        # Agent runs may only touch the components (and exec set) they were given.
+        if policy.components is not None and component_name not in policy.components:
+            raise ComponentError(
+                403, f"component {component_name} is not permitted for this agent run"
+            )
+        if tool_name == "component_exec" and not policy.permits_exec(component_name):
+            raise ComponentError(
+                403,
+                f"component_exec is not permitted on component {component_name} "
+                "for this agent run",
+            )
+        component = self.registry.get(component_name)
+        if tool_name == "component_exec":
+            job = self.__exec_job(component_name, component, arguments)
+        elif "read" not in component.allow:
+            raise ComponentError(403, f"component {component_name} does not allow read")
+        else:
+            if (
+                not isinstance(path, str)
+                or not path
+                or len(path) > 1024
+                or any(ord(char) < 32 for char in path)
+            ):
+                raise ComponentError(
+                    400, "agent tool paths must remain inside the component"
+                )
+            root = os.path.normpath(component.root)
+            candidate = os.path.normpath(
+                path if os.path.isabs(path) else os.path.join(root, path)
+            )
+            if candidate != root and not candidate.startswith(root + os.sep):
+                raise ComponentError(
+                    400, "agent tool paths must remain inside the component"
+                )
+            path = os.path.relpath(candidate, root) or "."
+            arguments["path"] = path
+            if tool_name == "list_files":
+                safe_path = "." if path == "." else f"./{path}"
+                job = component.submit(Job("list", safe_path, b"", self.timeout(None)))
+            else:
+                job = component.submit(Job("read", path, b"", self.timeout(None)))
+        result = job.output.decode("utf-8", "replace")[:20000]
+        job_status = getattr(job, "status", 0)
+        if job_status != 0:
+            raise ComponentError(
+                502,
+                f"component {component_name} returned exit status "
+                f"{job_status}: {result or 'no error details provided'}",
+            )
+        return result
 
     def __exec_job(
         self,
@@ -596,6 +1959,9 @@ class ComponentHub:
                         content += fragment
                         message["content"] = content
                         on_content(content)
+                    first_token = getattr(on_content, "first_token", None)
+                    if delta.get("tool_calls") and callable(first_token):
+                        first_token()
                     for call in delta.get("tool_calls", []):
                         index = call.get("index", 0)
                         accumulated = tool_calls.setdefault(
@@ -803,7 +2169,7 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                     hub.vscode_provider(),
                     {
                         "Content-Type": "application/octet-stream",
-                        "Content-Disposition": 'attachment; filename="llm-motherboard-vscode-provider-0.1.0.vsix"',
+                        "Content-Disposition": 'attachment; filename="llm-motherboard-vscode-provider-0.2.0.vsix"',
                         "Cache-Control": "no-store",
                         "X-Content-Type-Options": "nosniff",
                     },
@@ -849,12 +2215,62 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                     allow,
                     self.headers.get("X-Component-Previous-Token", ""),
                 )
+                hub.update_fingerprint(
+                    component, self.headers.get("X-Component-Fingerprint")
+                )
                 self.__raw(
                     201, component.token.encode(), {"Content-Type": "text/plain"}
                 )
             case ("GET", ["components"]):
                 self.__require_client()
-                self.__json(200, {"components": hub.registry.list()})
+                self.__json(200, {"components": hub.list_components()})
+            case ("GET", ["integrations", "components"]):
+                self.__require_client()
+                self.__json(200, {"components": hub.list_integrations()})
+            case ("POST", ["integrations", "components"]):
+                self.__require_client()
+                self.__json(201, hub.create_integration(self.__json_body(body)))
+            case ("GET", ["integrations", "components", name]):
+                self.__require_client()
+                self.__json(200, hub.get_integration(name))
+            case ("PUT", ["integrations", "components", name]):
+                self.__require_client()
+                self.__json(200, hub.update_integration(name, self.__json_body(body)))
+            case ("DELETE", ["integrations", "components", name]):
+                self.__require_client()
+                hub.delete_integration(name)
+                self.__raw(204, b"")
+            case ("POST", ["integrations", "components", name, "test"]):
+                self.__require_client()
+                self.__json(200, hub.test_integration(name))
+            case ("GET", ["summaries", "settings"]):
+                self.__require_client()
+                self.__json(200, hub.summary_settings())
+            case ("PUT", ["summaries", "settings"]):
+                self.__require_client()
+                request = self.__json_body(body)
+                if "model" not in request:
+                    raise ComponentError(400, "model is required (null to reset)")
+                self.__json(200, hub.set_summary_model(request["model"]))
+            case ("GET", ["summaries"]):
+                self.__require_client()
+                self.__json(200, {"summaries": hub.summaries.list()})
+            case ("GET", ["components", name, "summary"]):
+                self.__require_client()
+                self.__json(200, hub.get_summary(name))
+            case ("POST", ["components", name, "summary"]):
+                self.__require_client()
+                model = self.__json_body(body).get("model")
+                if model is not None and not isinstance(model, str):
+                    raise ComponentError(400, "model must be a string")
+                self.__json(200, hub.summarize_component(name, self.__bearer(), model))
+            case ("POST", ["components", name, "summary", "dirty"]):
+                if not hub.is_authorized(self.__bearer()):
+                    hub.registry.authenticate(name, self.__bearer())
+                reason = self.__json_body(body).get("reason", "")
+                if not isinstance(reason, str):
+                    raise ComponentError(400, "reason must be a string")
+                self.__json(200, hub.mark_summary_dirty(name, reason))
             case ("GET", ["components", name, "inventory"]):
                 self.__require_client()
                 component = hub.registry.get(name)
@@ -882,9 +2298,102 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                         "count": len(files),
                     },
                 )
+            case ("GET", ["metrics", "chat"]):
+                self.__require_client()
+                self.__json(200, hub.chat_metrics())
+            case ("GET", ["skills"]):
+                self.__require_client()
+                self.__json(200, {"skills": hub.skills.list()})
+            case ("POST", ["skills"]):
+                self.__require_client()
+                self.__json(201, hub.skills.create(self.__json_body(body)))
+            case ("GET", ["skills", name]):
+                self.__require_client()
+                self.__json(200, hub.skills.get(name))
+            case ("PUT", ["skills", name]):
+                self.__require_client()
+                self.__json(200, hub.skills.update(name, self.__json_body(body)))
+            case ("DELETE", ["skills", name]):
+                self.__require_client()
+                hub.skills.delete(name)
+                self.__raw(204, b"")
+            case ("GET", ["board"]):
+                self.__board_reader()
+                self.__json(200, {"channels": hub.board.channels()})
+            case ("GET", ["board", channel]):
+                self.__board_reader()
+                after = self.__int_query(query, "after")
+                limit = self.__int_query(query, "limit")
+                wait = hub.board_wait_seconds(self.__float_query(query, "wait"))
+                posts = (
+                    hub.board.wait_for_posts(channel, after, wait, limit)
+                    if wait > 0
+                    else hub.board.read(channel, after, limit)
+                )
+                self.__json(200, {"channel": channel, "posts": posts})
+            case ("POST", ["board", channel]):
+                forced = self.__board_reader()
+                request = self.__json_body(body)
+                author = (
+                    forced
+                    if forced is not None
+                    else validate_author(request.get("author", "user"))
+                )
+                post = hub.board.post(
+                    channel,
+                    author,
+                    request.get("content"),
+                    request.get("reply_to"),
+                    request.get("metadata"),
+                )
+                self.__json(201, post)
+            case ("DELETE", ["board", channel]):
+                self.__require_client()
+                hub.board.delete_channel(channel)
+                self.__raw(204, b"")
+            case ("DELETE", ["board", channel, post_id]):
+                self.__require_client()
+                if not post_id.isdigit():
+                    raise ComponentError(400, "post id must be an integer")
+                hub.board.delete_post(channel, int(post_id))
+                self.__raw(204, b"")
+            case (
+                ("GET", ["v1", "models"])
+                | ("POST", ["v1", "chat", "completions"])
+                | ("POST", ["v1", "messages"])
+                | ("POST", ["v1", "messages", "count_tokens"])
+                | ("POST", ["v1", "responses"])
+                | ("GET", ["v1beta", "models"])
+                | ("GET", ["v1beta", "models", _])
+                | ("POST", ["v1beta", "models", _])
+            ):
+                self.__proxy(method, body)
             case ("GET", ["history"]):
                 self.__require_client()
-                self.__json(200, {"conversations": hub.history.list()})
+                # Agent transcripts live under /agents, not in the chat list.
+                hidden = hub.agents.conversation_ids()
+                conversations = [
+                    item for item in hub.history.list() if item["id"] not in hidden
+                ]
+                self.__json(200, {"conversations": conversations})
+            case ("GET", ["agents"]):
+                self.__require_client()
+                self.__json(200, {"agents": hub.list_agents()})
+            case ("POST", ["agents"]):
+                self.__require_client()
+                self.__json(
+                    201, hub.create_agent(self.__bearer(), self.__json_body(body))
+                )
+            case ("GET", ["agents", run_id]):
+                self.__require_client()
+                self.__json(200, hub.get_agent(run_id))
+            case ("POST", ["agents", run_id, "stop"]):
+                self.__require_client()
+                self.__json(200, hub.stop_agent(run_id))
+            case ("DELETE", ["agents", run_id]):
+                self.__require_client()
+                hub.delete_agent(run_id)
+                self.__raw(204, b"")
             case ("POST", ["history"]):
                 self.__require_client()
                 request = self.__json_body(body)
@@ -1001,6 +2510,9 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                 self.__raw(204, b"")
             case ("GET", ["components", name, "jobs", "next"]):
                 component = hub.registry.authenticate(name, self.__bearer())
+                hub.update_fingerprint(
+                    component, self.headers.get("X-Component-Fingerprint")
+                )
                 job = component.next_job(hub.poll_seconds)
                 if component.revoked:
                     hub.registry.acknowledge_revocation(name, component)
@@ -1021,7 +2533,7 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
             case ("POST", ["components", name, "jobs", job_id]):
                 component = hub.registry.authenticate(name, self.__bearer())
                 status = int(self.headers.get("X-Job-Status", "-1"))
-                component.complete(job_id, status, body)
+                hub.job_completed(name, component.complete(job_id, status, body))
                 self.__raw(204, b"")
             case ("POST", ["components", name, "exec"]):
                 self.__require_client()
@@ -1064,6 +2576,115 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
     def __require_client(self) -> None:
         if not self.server.hub.is_authorized(self.__bearer()):
             raise ComponentError(401, "a valid client API key is required")
+
+    def __board_reader(self) -> str | None:
+        """Authorize a messageboard request.
+
+        Returns None for client-key callers, or the forced author identity
+        ``component:<name>`` for components using their own token.
+        """
+        hub = self.server.hub
+        token = self.__bearer()
+        name = (self.headers.get("X-Component-Name") or "").strip()
+        if name:
+            try:
+                component = hub.registry.authenticate(name, token)
+            except ComponentError as error:
+                if hub.is_authorized(token):
+                    return None
+                raise ComponentError(401, "invalid component token") from error
+            if component.revoked:
+                raise ComponentError(401, f"component {name} was disconnected")
+            return f"component:{name}"
+        if not hub.is_authorized(token):
+            raise ComponentError(401, "a valid client API key is required")
+        return None
+
+    @staticmethod
+    def __int_query(query: dict[str, list[str]], name: str) -> int | None:
+        value = (query.get(name) or [""])[0].strip()
+        if not value:
+            return None
+        try:
+            return int(value)
+        except ValueError as error:
+            raise ComponentError(400, f"{name} must be an integer") from error
+
+    @staticmethod
+    def __float_query(query: dict[str, list[str]], name: str) -> float | None:
+        value = (query.get(name) or [""])[0].strip()
+        if not value:
+            return None
+        try:
+            number = float(value)
+        except ValueError as error:
+            raise ComponentError(400, f"{name} must be a number") from error
+        if number != number:
+            raise ComponentError(400, f"{name} must be a number")
+        return number
+
+    def __proxy(self, method: str, body: bytes) -> None:
+        """Relay a model API request to the gateway, applying shared skills.
+
+        Streaming (or unknown-length) responses are relayed incrementally using
+        chunked transfer encoding, or a closed connection for HTTP/1.0 clients.
+        """
+        hub = self.server.hub
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        key = (
+            self.__bearer()
+            or (self.headers.get("x-api-key") or "").strip()
+            or (self.headers.get("x-goog-api-key") or "").strip()
+            or (query.get("key") or [""])[0].strip()
+        )
+        if not hub.is_authorized(key):
+            raise ComponentError(401, "a valid client API key is required")
+        opt_out = (self.headers.get("X-Motherboard-Skills") or "").strip().lower()
+        connection, response, applied = hub.proxy_gateway(
+            method,
+            self.path,
+            self.headers,
+            body,
+            use_skills=opt_out not in {"off", "0", "false", "none"},
+        )
+        try:
+            headers = {
+                name: value
+                for name in ("Content-Type", "Cache-Control", "X-Request-Id")
+                if (value := response.getheader(name)) is not None
+            }
+            headers["X-Motherboard-Skills-Applied"] = str(applied)
+            length = response.getheader("Content-Length")
+            event_stream = "text/event-stream" in headers.get("Content-Type", "")
+            if length is not None and not event_stream:
+                self.__raw(response.status, response.read(), headers)
+                return
+            self.send_response(response.status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            chunked = self.request_version != "HTTP/1.0"
+            if chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+            else:
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            try:
+                while chunk := response.read1(65536):
+                    if chunked:
+                        self.wfile.write(b"%X\r\n%s\r\n" % (len(chunk), chunk))
+                    else:
+                        self.wfile.write(chunk)
+                    self.wfile.flush()
+                if chunked:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+            except (OSError, http.client.HTTPException):
+                # Client went away or the gateway stream broke mid-response;
+                # headers are already sent, so just drop the connection.
+                self.close_connection = True
+        finally:
+            connection.close()
 
     def __bearer(self) -> str:
         scheme, _, token = (self.headers.get("Authorization") or "").partition(" ")

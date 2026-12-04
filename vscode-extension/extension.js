@@ -94,12 +94,12 @@ class MotherboardProvider {
       });
       if (!response.ok) {
         const detail = await response.text();
-        throw new Error(`Gateway returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`);
+        throw new Error(`Motherboard returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`);
       }
-      if (!response.body) throw new Error('Gateway returned an empty streaming response.');
+      if (!response.body) throw new Error('Motherboard returned an empty streaming response.');
 
       await readEventStream(response.body, (event) => {
-        if (event?.error) throw new Error(event.error.message ?? 'Gateway returned a streaming error.');
+        if (event?.error) throw new Error(event.error.message ?? 'Motherboard returned a streaming error.');
         const choice = event?.choices?.[0];
         const delta = choice?.delta;
         if (typeof delta?.content === 'string' && delta.content) {
@@ -157,7 +157,7 @@ function modelInformation(_connection, availableModels) {
     maxInputTokens: positiveNumber(metadata.context_length, DEFAULT_MAX_INPUT_TOKENS),
     maxOutputTokens: positiveNumber(metadata.max_output_tokens, DEFAULT_MAX_OUTPUT_TOKENS),
     detail: 'Gateway model',
-    tooltip: `Routes through ${metadata.owned_by ?? 'the configured provider'} using gateway model ${metadata.id}.`,
+    tooltip: `Routes through LLM Motherboard to ${metadata.owned_by ?? 'the configured provider'} using model ${metadata.id}.`,
     capabilities: {toolCalling: true},
   }));
   return directModels.sort((left, right) => left.id.localeCompare(right.id));
@@ -169,9 +169,17 @@ function modelInformationSignature(information) {
     .sort((left, right) => left.id.localeCompare(right.id)));
 }
 
+// Every request goes through the motherboard (its /v1 proxy), never straight to
+// the gateway, so motherboard features such as shared skills always apply. This
+// also migrates connections saved by older versions that pointed at the gateway.
+function motherboardEndpoint(hub, fallback) {
+  return hub ? `${hub}/v1` : normalizeEndpoint(fallback);
+}
+
 async function getCurrentConnection(context, apiKey) {
   const saved = context.globalState.get('llmMotherboard.connection');
-  return saved?.address ? {...saved, address: normalizeEndpoint(saved.address)} : saved;
+  if (!saved?.address && !saved?.hub) return saved;
+  return {...saved, address: motherboardEndpoint(saved.hub, saved.address)};
 }
 
 function emitToolCalls(toolCalls, progress) {
@@ -308,7 +316,7 @@ async function receiveProviderPair(context, provider, uri) {
       throw new Error('Motherboard returned an invalid provider configuration.');
     }
     apiKey = pair.api_key;
-    const endpoint = normalizeEndpoint(pair.address);
+    const endpoint = motherboardEndpoint(hub, pair.address);
     await fetchAvailableModels(endpoint, hub, pair.api_key);
 
     await context.globalState.update('llmMotherboard.connection', {
@@ -358,9 +366,9 @@ async function fetchModels(endpoint, apiKey, token) {
       headers: {Authorization: `Bearer ${apiKey}`},
       signal: controller.signal,
     });
-    if (!response.ok) throw new Error(`Gateway returned HTTP ${response.status}.`);
+    if (!response.ok) throw new Error(`Motherboard returned HTTP ${response.status}.`);
     const body = await response.json();
-    if (!Array.isArray(body.data)) throw new Error('Gateway returned an invalid model catalog.');
+    if (!Array.isArray(body.data)) throw new Error('Motherboard returned an invalid model catalog.');
     return [...new Map(body.data
       .filter((model) => model && typeof model.id === 'string')
       .map((model) => [model.id, model])).values()];

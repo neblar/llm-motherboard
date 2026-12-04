@@ -11,6 +11,11 @@ class ChatHistory:
         self.__connection = sqlite3.connect(path, check_same_thread=False)
         self.__connection.row_factory = sqlite3.Row
         self.__lock = threading.Lock()
+        if path != ":memory:":
+            # WAL + NORMAL avoids an fsync per commit; chat progress writes are
+            # frequent and individually unimportant, so this is a safe trade.
+            self.__connection.execute("PRAGMA journal_mode=WAL")
+            self.__connection.execute("PRAGMA synchronous=NORMAL")
         with self.__connection:
             self.__connection.executescript("""
                 CREATE TABLE IF NOT EXISTS conversations (
