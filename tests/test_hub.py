@@ -1,3 +1,4 @@
+import base64
 import http.client
 import io
 import json
@@ -724,7 +725,8 @@ class TestComponentHub:
             # Composer: auto-growing single textarea inside a floating card.
             assert 'id="chat-input" rows="1"' in page
             assert 'id="chat-attach"' in page
-            assert 'accept="image/png,image/jpeg,image/gif,image/webp"' in page
+            assert '<input id="chat-file" type="file" multiple hidden>' in page
+            assert "async function addChatFiles(files)" in page
             assert ".message-composer textarea { display: block; width: 100%;" in page
             assert "max-height: 40vh; resize: none;" in page
             assert ".message-composer { display: flex; flex-direction: column;" in page
@@ -903,7 +905,7 @@ class TestComponentHub:
                 ).encode()
                 assert (
                     self.__call(hub, "POST", f"/history/{conversation_id}/messages", bad)[0]
-                    == 400
+                    == 415
                 )
                 status, body = self.__call(
                     hub,
@@ -927,7 +929,12 @@ class TestComponentHub:
                 stored = json.loads(body)
                 assert stored["title"] == "shot.png"
                 assert stored["messages"][0]["attachments"] == [
-                    {"name": "shot.png", "mime_type": "image/png", "data_url": image}
+                    {
+                        "name": "shot.png",
+                        "kind": "image",
+                        "mime_type": "image/png",
+                        "data_url": image,
+                    }
                 ]
                 status, _ = self.__call(
                     hub,
@@ -940,6 +947,82 @@ class TestComponentHub:
                     "role": "user",
                     "content": [{"type": "image_url", "image_url": {"url": image}}],
                 }
+            finally:
+                hub.stop()
+
+    def test_chat_pdf_and_text_file_attachments(self) -> None:
+        def data_url(mime_type: str, data: bytes) -> str:
+            return f"data:{mime_type};base64,{base64.b64encode(data).decode()}"
+
+        pdf = data_url("application/pdf", b"%PDF-1.4\n%fake\n")
+        # Browsers often report source files with no type or as octet-stream.
+        code = data_url("application/octet-stream", b"def main():\n    print('```')\n")
+        csv_file = data_url("text/csv", b"a,b\n1,2\n")
+        with FakeModelsServer(["test-model"]) as api:
+            hub = self.__start_hub(api.port)
+            try:
+                conversation_id = json.loads(
+                    self.__call(hub, "POST", "/history", b'{"title":"New chat"}')[1]
+                )["id"]
+
+                def post(attachments: list[dict[str, str]]) -> tuple[int, bytes]:
+                    return self.__call(
+                        hub,
+                        "POST",
+                        f"/history/{conversation_id}/messages",
+                        json.dumps(
+                            {
+                                "messages": [
+                                    {
+                                        "role": "user",
+                                        "content": "Review these",
+                                        "attachments": attachments,
+                                    }
+                                ]
+                            }
+                        ).encode(),
+                    )
+
+                binary = data_url("application/zip", b"PK\x03\x04\x00\x00binary")
+                assert post([{"name": "a.zip", "data_url": binary}])[0] == 415
+                status, body = post(
+                    [
+                        {"name": "spec.pdf", "data_url": pdf},
+                        {"name": "main.py", "data_url": code},
+                        {"name": "data.csv", "data_url": csv_file},
+                    ]
+                )
+                assert status == 200
+                stored = json.loads(body)["messages"][0]["attachments"]
+                assert [(item["kind"], item["mime_type"]) for item in stored] == [
+                    ("pdf", "application/pdf"),
+                    ("text", "text/plain"),
+                    ("text", "text/csv"),
+                ]
+                assert (
+                    self.__call(
+                        hub,
+                        "POST",
+                        f"/history/{conversation_id}/chat",
+                        b'{"model":"test-model"}',
+                    )[0]
+                    == 200
+                )
+                text, pdf_part, code_part, csv_part = api.last_request["messages"][-1][
+                    "content"
+                ]
+                assert text == {"type": "text", "text": "Review these"}
+                assert pdf_part == {
+                    "type": "file",
+                    "file": {"filename": "spec.pdf", "file_data": pdf},
+                }
+                # A longer fence keeps triple backticks inside the file intact.
+                assert code_part == {
+                    "type": "text",
+                    "text": "Attached file `main.py`:\n````\ndef main():\n"
+                    "    print('```')\n\n````",
+                }
+                assert csv_part["text"].startswith("Attached file `data.csv`:\n```\na,b")
             finally:
                 hub.stop()
 
@@ -1601,6 +1684,7 @@ class TestComponentHub:
             assert "imageInput: true" in extension_source
             assert "vscode.LanguageModelDataPart" in extension_source
             assert "type: 'image_url'" in extension_source
+            assert "function fileContentPart(part)" in extension_source
             assert (
                 "if (signature !== this.modelInformationSignature)" in extension_source
             )

@@ -121,8 +121,14 @@ class MotherboardProvider {
     let characters = 0;
     let images = 0;
     const count = (part) => {
+      const file = imageDataUrl(part) ? undefined : fileContentPart(part);
       if (imageDataUrl(part)) {
         images += 1;
+      } else if (file?.type === 'text') {
+        characters += file.text.length;
+      } else if (file) {
+        // Rough PDF estimate from size; base64 text itself is not what is billed.
+        characters += Math.min(part.data.length, 400000);
       } else if (part instanceof vscode.LanguageModelTextPart) {
         characters += part.value.length;
       } else if (part instanceof vscode.LanguageModelToolResultPart) {
@@ -274,19 +280,42 @@ function imageDataUrl(part) {
   return `data:${mimeType};base64,${Buffer.from(part.data).toString('base64')}`;
 }
 
+// Non-image data parts: PDFs become OpenAI file parts and text-like data is
+// inlined. Other binary types (and VS Code's internal JSON markers such as
+// cache-control hints) are skipped.
+function fileContentPart(part) {
+  const DataPart = vscode.LanguageModelDataPart;
+  if (!DataPart || !(part instanceof DataPart) || !part.data) return undefined;
+  const mimeType = String(part.mimeType || '').toLowerCase().split(';')[0].trim();
+  const bytes = Buffer.from(part.data);
+  if (mimeType === 'application/pdf') {
+    return {type: 'file', file: {filename: 'attachment.pdf', file_data: `data:application/pdf;base64,${bytes.toString('base64')}`}};
+  }
+  if (mimeType.startsWith('text/') || mimeType === 'application/xml' || mimeType === 'application/yaml') {
+    return {type: 'text', text: bytes.toString('utf8')};
+  }
+  return undefined;
+}
+
 function convertMessages(messages) {
   const converted = [];
   for (const message of messages) {
     const role = message.role === vscode.LanguageModelChatMessageRole.User ? 'user' : 'assistant';
     const text = [];
     const images = [];
+    const files = [];
     const toolCalls = [];
     const toolResults = [];
     const toolImages = [];
     for (const part of message.content) {
       const image = imageDataUrl(part);
+      const file = image ? undefined : fileContentPart(part);
       if (image) {
         images.push(image);
+      } else if (file?.type === 'text') {
+        text.push(file.text);
+      } else if (file) {
+        files.push(file);
       } else if (part instanceof vscode.LanguageModelTextPart) {
         text.push(part.value);
       } else if (part instanceof vscode.LanguageModelToolCallPart) {
@@ -315,13 +344,14 @@ function convertMessages(messages) {
         });
       }
     }
-    // Images go in OpenAI content parts; only user messages may carry them.
-    if (role === 'user' && images.length) {
+    // Images and files go in OpenAI content parts; only user messages may carry them.
+    if (role === 'user' && (images.length || files.length)) {
       converted.push({
         role,
         content: [
           ...(text.length ? [{type: 'text', text: text.join('')}] : []),
           ...images.map((url) => ({type: 'image_url', image_url: {url}})),
+          ...files,
         ],
       });
     } else if (text.length || toolCalls.length) {

@@ -1,3 +1,4 @@
+import base64
 import http.client
 import json
 import os
@@ -89,49 +90,123 @@ def _elapsed_ms(start: float, end: float | None = None) -> int:
 
 _IMAGE_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 _MAX_CHAT_ATTACHMENTS = 8
-_MAX_ATTACHMENT_DATA_URL_CHARS = 14 * 1024 * 1024  # ~10 MB of base64 image data
+_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+# Text files are inlined into the prompt, so they get a tighter limit.
+_MAX_TEXT_ATTACHMENT_BYTES = 1024 * 1024
+
+
+def _attachment_kind(mime_type: str, data: bytes) -> str | None:
+    """Classify attachment bytes as image, pdf, or text; None if unsupported."""
+    if mime_type in _IMAGE_MIME_TYPES:
+        return "image"
+    if mime_type == "application/pdf" or data.startswith(b"%PDF-"):
+        return "pdf"
+    if mime_type.startswith(("image/", "audio/", "video/")) or b"\x00" in data:
+        return None
+    # Browsers report many source files as "" or application/octet-stream, so
+    # anything that decodes as UTF-8 is accepted as text.
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return "text"
 
 
 def _chat_attachments(value: Any, role: str) -> list[dict[str, str]]:
-    """Validate dashboard chat image attachments (base64 data URLs)."""
+    """Validate dashboard chat attachments (base64 data URLs).
+
+    Images and PDFs are passed to the model as content parts; UTF-8 text files
+    (source code, logs, CSV, JSON, Markdown, ...) are inlined as text.
+    """
     if value is None:
         return []
     if role != "user":
         raise ComponentError(400, "only user messages may have attachments")
     if not isinstance(value, list) or len(value) > _MAX_CHAT_ATTACHMENTS:
         raise ComponentError(
-            400, f"attachments must be a list of at most {_MAX_CHAT_ATTACHMENTS} images"
+            400, f"attachments must be a list of at most {_MAX_CHAT_ATTACHMENTS} files"
         )
     attachments: list[dict[str, str]] = []
     for item in value:
         if not isinstance(item, dict):
             raise ComponentError(400, "each attachment must be an object")
-        name = item.get("name", "image")
+        name = item.get("name", "file")
         data_url = item.get("data_url")
         if not isinstance(name, str) or not isinstance(data_url, str):
             raise ComponentError(400, "attachment name and data_url must be strings")
-        header, separator, data = data_url.partition(",")
-        mime_type = header.removeprefix("data:").removesuffix(";base64")
+        name = name[:200] or "file"
+        header, separator, encoded = data_url.partition(",")
         if (
             not separator
             or not header.startswith("data:")
             or not header.endswith(";base64")
-            or mime_type not in _IMAGE_MIME_TYPES
-            or not data
         ):
-            raise ComponentError(
-                400, "attachments must be base64 PNG, JPEG, GIF, or WebP data URLs"
-            )
-        if len(data_url) > _MAX_ATTACHMENT_DATA_URL_CHARS:
+            raise ComponentError(400, "attachments must be base64 data URLs")
+        # Drop parameters such as ";charset=utf-8" from the media type.
+        mime_type = (
+            header.removeprefix("data:").removesuffix(";base64").split(";")[0]
+        ).strip().lower() or "application/octet-stream"
+        if len(encoded) > _MAX_ATTACHMENT_BYTES * 4 // 3 + 4:
             raise ComponentError(413, f"attachment {name!r} is too large (max 10 MB)")
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except ValueError as error:
+            raise ComponentError(
+                400, f"attachment {name!r} is not valid base64"
+            ) from error
+        kind = _attachment_kind(mime_type, data)
+        if kind is None:
+            raise ComponentError(
+                415,
+                f"attachment {name!r} ({mime_type}) is not supported; attach "
+                "images (PNG, JPEG, GIF, WebP), PDFs, or text files",
+            )
+        if kind == "text" and len(data) > _MAX_TEXT_ATTACHMENT_BYTES:
+            raise ComponentError(
+                413, f"text attachment {name!r} is too large (max 1 MB)"
+            )
+        if kind == "pdf":
+            mime_type = "application/pdf"
+        elif kind == "text" and not mime_type.startswith("text/"):
+            mime_type = mime_type if "json" in mime_type or "xml" in mime_type else "text/plain"
         attachments.append(
             {
-                "name": name[:200] or "image",
+                "name": name,
+                "kind": kind,
                 "mime_type": mime_type,
-                "data_url": data_url,
+                "data_url": f"data:{mime_type};base64,{encoded}",
             }
         )
     return attachments
+
+
+def _attachment_part(attachment: Any) -> dict[str, Any] | None:
+    """OpenAI chat content part for one stored attachment."""
+    if not isinstance(attachment, dict) or not isinstance(
+        attachment.get("data_url"), str
+    ):
+        return None
+    data_url = attachment["data_url"]
+    name = str(attachment.get("name") or "file")
+    # Attachments stored before kinds existed were always images.
+    kind = attachment.get("kind", "image")
+    if kind == "image":
+        return {"type": "image_url", "image_url": {"url": data_url}}
+    if kind == "pdf":
+        return {"type": "file", "file": {"filename": name, "file_data": data_url}}
+    if kind == "text":
+        try:
+            text = base64.b64decode(data_url.partition(",")[2]).decode(
+                "utf-8", errors="replace"
+            )
+        except ValueError:
+            return None
+        fence = "````" if "```" in text else "```"
+        return {
+            "type": "text",
+            "text": f"Attached file `{name}`:\n{fence}\n{text}\n{fence}",
+        }
+    return None
 
 
 @dataclass(frozen=True)
@@ -1677,10 +1752,9 @@ class ComponentHub:
                 if item["content"]:
                     parts.append({"type": "text", "text": item["content"]})
                 parts.extend(
-                    {"type": "image_url", "image_url": {"url": attachment["data_url"]}}
+                    part
                     for attachment in item["attachments"]
-                    if isinstance(attachment, dict)
-                    and isinstance(attachment.get("data_url"), str)
+                    if (part := _attachment_part(attachment)) is not None
                 )
                 messages.append({"role": "user", "content": parts})
             else:

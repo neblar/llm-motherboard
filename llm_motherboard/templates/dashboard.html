@@ -219,6 +219,12 @@
     .chat-attachments:empty { display: none; }
     .attachment-chip { position: relative; width: 56px; height: 56px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #f7f8fa; }
     .attachment-chip img { width: 100%; height: 100%; object-fit: cover; }
+    .attachment-chip.file { display: flex; align-items: center; gap: 6px; width: auto; max-width: 220px; padding: 0 26px 0 8px; }
+    .attachment-chip.file button { top: 50%; transform: translateY(-50%); }
+    .file-chip-icon { flex: 0 0 auto; padding: 2px 5px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font: 600 10px var(--mono); text-transform: uppercase; }
+    .file-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+    .user-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-bottom: 6px; }
+    .user-files .attachment-chip.file { height: 34px; padding-right: 10px; background: #fff; }
     .attachment-chip button { position: absolute; top: 2px; right: 2px; display: grid; place-items: center; width: 18px; min-height: 18px; padding: 0; border: 0; border-radius: 50%; background: rgba(23,33,43,.7); color: #fff; font-size: 12px; line-height: 1; }
     .message-composer.dragging { border-color: var(--accent); background: var(--accent-soft); }
     .user-images { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-bottom: 6px; }
@@ -510,7 +516,7 @@
                 <div class="chat-compose">
                   <form id="chat-form" hidden>
                     <label class="sr-only" for="chat-input">Message</label>
-                    <div class="message-composer"><div id="chat-attachments" class="chat-attachments" aria-label="Attached images"></div><textarea id="chat-input" rows="1" placeholder="Ask about your components, or have them run something…"></textarea><div class="composer-toolbar"><input id="chat-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden><button id="chat-attach" type="button" aria-label="Attach images" title="Attach images (or paste / drop)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></button><div class="chat-settings"><select id="chat-model" aria-label="Model"><option value="">Select a model</option></select></div><span class="composer-keys" aria-hidden="true"><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line</span><button class="primary" type="submit" aria-label="Send message" title="Send message"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></svg><span class="spinner" aria-hidden="true"></span></button></div></div>
+                    <div class="message-composer"><div id="chat-attachments" class="chat-attachments" aria-label="Attached files"></div><textarea id="chat-input" rows="1" placeholder="Ask about your components, or have them run something…"></textarea><div class="composer-toolbar"><input id="chat-file" type="file" multiple hidden><button id="chat-attach" type="button" aria-label="Attach files" title="Attach images, PDFs, or text files (or paste / drop)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></button><div class="chat-settings"><select id="chat-model" aria-label="Model"><option value="">Select a model</option></select></div><span class="composer-keys" aria-hidden="true"><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line</span><button class="primary" type="submit" aria-label="Send message" title="Send message"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></svg><span class="spinner" aria-hidden="true"></span></button></div></div>
                   </form>
                   <p id="chat-readonly" class="chat-readonly" hidden></p>
                   <p id="chat-status" class="feedback" role="status" aria-live="polite"></p>
@@ -1134,7 +1140,13 @@
                 image.addEventListener('click', () => { const view = open(); if (view) { view.document.title = image.alt; const full = view.document.createElement('img'); full.src = image.src; full.style.maxWidth = '100%'; view.document.body.append(full); } });
                 images.append(image);
               }
-              row.append(images);
+              if (images.childElementCount) row.append(images);
+              const files = document.createElement('div'); files.className = 'user-files';
+              for (const attachment of item.attachments) {
+                if ((attachment.kind || 'image') === 'image') continue;
+                files.append(fileChip(attachment.name, attachment.kind));
+              }
+              if (files.childElementCount) row.append(files);
             }
             if (item.content) { const bubble = document.createElement('div'); bubble.className = 'chat-message user'; bubble.textContent = item.content; row.append(bubble); }
             place(row);
@@ -1253,28 +1265,60 @@
     }
 
     const CHAT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
-    const CHAT_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+    const CHAT_FILE_MAX_BYTES = 10 * 1024 * 1024;
+    const CHAT_TEXT_MAX_BYTES = 1024 * 1024;
     let chatAttachments = [];
+
+    function fileChip(name, kind) {
+      const chip = document.createElement('div'); chip.className = 'attachment-chip file'; chip.title = name || '';
+      const icon = document.createElement('span'); icon.className = 'file-chip-icon';
+      const extension = String(name || '').includes('.') ? String(name).split('.').pop().slice(0, 4) : '';
+      icon.textContent = kind === 'pdf' ? 'pdf' : (extension || 'txt');
+      const label = document.createElement('span'); label.className = 'file-chip-name'; label.textContent = name || 'file';
+      chip.append(icon, label); return chip;
+    }
 
     function renderChatAttachments() {
       const list = document.querySelector('#chat-attachments');
       list.replaceChildren(...chatAttachments.map((attachment, index) => {
-        const chip = document.createElement('div'); chip.className = 'attachment-chip'; chip.title = attachment.name;
-        const image = document.createElement('img'); image.src = attachment.data_url; image.alt = attachment.name;
+        let chip;
+        if (attachment.kind === 'image') {
+          chip = document.createElement('div'); chip.className = 'attachment-chip'; chip.title = attachment.name;
+          const image = document.createElement('img'); image.src = attachment.data_url; image.alt = attachment.name; chip.append(image);
+        } else {
+          chip = fileChip(attachment.name, attachment.kind);
+        }
         const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '×'; remove.setAttribute('aria-label', `Remove ${attachment.name}`);
         remove.addEventListener('click', () => { chatAttachments.splice(index, 1); renderChatAttachments(); });
-        chip.append(image, remove); return chip;
+        chip.append(remove); return chip;
       }));
     }
 
-    async function addChatImages(files) {
+    // Images and PDFs go to the model as files; anything that is valid UTF-8
+    // text (code, logs, CSV, JSON, Markdown, ...) is inlined. The hub re-checks.
+    async function attachmentKind(file) {
+      if (CHAT_IMAGE_TYPES.includes(file.type)) return 'image';
+      const head = new Uint8Array(await file.slice(0, 8192).arrayBuffer());
+      if (file.type === 'application/pdf' || String.fromCharCode(...head.slice(0, 5)) === '%PDF-') return 'pdf';
+      if (/^(image|audio|video)\//.test(file.type) || head.includes(0)) return null;
+      try { new TextDecoder('utf-8', {fatal: true}).decode(await file.arrayBuffer()); return 'text'; }
+      catch { return null; }
+    }
+
+    async function addChatFiles(files) {
+      const problems = [];
       for (const file of files) {
-        if (!CHAT_IMAGE_TYPES.includes(file.type)) { chatStatus.textContent = `${file.name || 'File'} is not a PNG, JPEG, GIF, or WebP image.`; continue; }
-        if (file.size > CHAT_IMAGE_MAX_BYTES) { chatStatus.textContent = `${file.name || 'Image'} is larger than 10 MB.`; continue; }
-        if (chatAttachments.length >= 8) { chatStatus.textContent = 'You can attach up to 8 images per message.'; break; }
+        const name = file.name || (file.type.startsWith('image/') ? `pasted-image.${file.type.split('/')[1]}` : 'pasted-file');
+        if (chatAttachments.length >= 8) { problems.push('You can attach up to 8 files per message.'); break; }
+        if (file.size > CHAT_FILE_MAX_BYTES) { problems.push(`${name} is larger than 10 MB.`); continue; }
+        const kind = await attachmentKind(file);
+        if (!kind) { problems.push(`${name} can't be attached: use images (PNG, JPEG, GIF, WebP), PDFs, or text files.`); continue; }
+        if (kind === 'text' && file.size > CHAT_TEXT_MAX_BYTES) { problems.push(`${name} is larger than 1 MB; text files are sent inline.`); continue; }
         const data_url = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = () => reject(reader.error); reader.readAsDataURL(file); });
-        chatAttachments.push({name: file.name || `pasted-image.${file.type.split('/')[1]}`, data_url});
+        // Files with no reported type read as data:application/octet-stream or a bare "data:;base64".
+        chatAttachments.push({name, kind, data_url: data_url.replace(/^data:;base64,/, 'data:application/octet-stream;base64,')});
       }
+      chatStatus.textContent = problems.join(' ');
       renderChatAttachments();
     }
 
@@ -2532,15 +2576,16 @@
     });
     document.querySelector('#chat-input').addEventListener('input', resizeChatInput);
     document.querySelector('#chat-attach').addEventListener('click', () => document.querySelector('#chat-file').click());
-    document.querySelector('#chat-file').addEventListener('change', event => { addChatImages([...event.target.files]).catch(error => chatStatus.textContent = error.message); event.target.value = ''; });
+    document.querySelector('#chat-file').addEventListener('change', event => { addChatFiles([...event.target.files]).catch(error => chatStatus.textContent = error.message); event.target.value = ''; });
     document.querySelector('#chat-input').addEventListener('paste', event => {
-      const files = [...(event.clipboardData?.files || [])].filter(file => file.type.startsWith('image/'));
-      if (files.length) { event.preventDefault(); addChatImages(files).catch(error => chatStatus.textContent = error.message); }
+      // Pasted text stays in the textarea; only pasted files become attachments.
+      const files = [...(event.clipboardData?.files || [])];
+      if (files.length) { event.preventDefault(); addChatFiles(files).catch(error => chatStatus.textContent = error.message); }
     });
     const chatComposer = document.querySelector('#chat-form .message-composer');
     chatComposer.addEventListener('dragover', event => { if ([...event.dataTransfer.types].includes('Files')) { event.preventDefault(); chatComposer.classList.add('dragging'); } });
     chatComposer.addEventListener('dragleave', () => chatComposer.classList.remove('dragging'));
-    chatComposer.addEventListener('drop', event => { chatComposer.classList.remove('dragging'); if (event.dataTransfer.files.length) { event.preventDefault(); addChatImages([...event.dataTransfer.files]).catch(error => chatStatus.textContent = error.message); } });
+    chatComposer.addEventListener('drop', event => { chatComposer.classList.remove('dragging'); if (event.dataTransfer.files.length) { event.preventDefault(); addChatFiles([...event.dataTransfer.files]).catch(error => chatStatus.textContent = error.message); } });
     document.querySelector('#chat-form').addEventListener('submit', sendChat);
     document.querySelector('#edit-chat-title').addEventListener('click', editConversationTitle);
     document.addEventListener('visibilitychange', () => {
