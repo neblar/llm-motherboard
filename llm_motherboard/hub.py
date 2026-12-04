@@ -125,7 +125,11 @@ def _chat_attachments(value: Any, role: str) -> list[dict[str, str]]:
         if len(data_url) > _MAX_ATTACHMENT_DATA_URL_CHARS:
             raise ComponentError(413, f"attachment {name!r} is too large (max 10 MB)")
         attachments.append(
-            {"name": name[:200] or "image", "mime_type": mime_type, "data_url": data_url}
+            {
+                "name": name[:200] or "image",
+                "mime_type": mime_type,
+                "data_url": data_url,
+            }
         )
     return attachments
 
@@ -653,8 +657,7 @@ class ComponentHub:
         ]
         if include_disconnected:
             components += [
-                {**item, "connected": False}
-                for item in self.registry.disconnected()
+                {**item, "connected": False} for item in self.registry.disconnected()
             ]
         stored = {item["name"]: item for item in self.summaries.list()}
         for component in components:
@@ -2293,6 +2296,8 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                         "X-Content-Type-Options": "nosniff",
                         "Content-Security-Policy": "default-src 'self'; "
                         "script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                        # Chat image attachments are rendered from data URLs.
+                        "img-src 'self' data: blob:; "
                         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
                     },
                 )

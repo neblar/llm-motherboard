@@ -117,8 +117,23 @@ class MotherboardProvider {
   }
 
   async provideTokenCount(_model, text) {
-    const value = typeof text === 'string' ? text : JSON.stringify(text);
-    return Math.ceil(value.length / 4);
+    if (typeof text === 'string') return Math.ceil(text.length / 4);
+    let characters = 0;
+    let images = 0;
+    const count = (part) => {
+      if (imageDataUrl(part)) {
+        images += 1;
+      } else if (part instanceof vscode.LanguageModelTextPart) {
+        characters += part.value.length;
+      } else if (part instanceof vscode.LanguageModelToolResultPart) {
+        part.content.forEach(count);
+      } else if (!(vscode.LanguageModelDataPart && part instanceof vscode.LanguageModelDataPart)) {
+        characters += JSON.stringify(part)?.length ?? 0;
+      }
+    };
+    (text?.content ?? []).forEach(count);
+    // Image bytes are not text; providers bill roughly a fixed amount per image.
+    return Math.ceil(characters / 4) + images * IMAGE_TOKEN_ESTIMATE;
   }
 
   dispose() {
@@ -159,7 +174,7 @@ function modelInformation(_connection, availableModels) {
     maxOutputTokens: positiveNumber(metadata.max_output_tokens, DEFAULT_MAX_OUTPUT_TOKENS),
     detail: 'Gateway model',
     tooltip: `Routes through LLM Motherboard to ${metadata.owned_by ?? 'the configured provider'} using model ${metadata.id}.`,
-    capabilities: {toolCalling: true},
+    capabilities: {toolCalling: true, imageInput: true},
   }));
   return directModels.sort((left, right) => left.id.localeCompare(right.id));
 }
@@ -247,15 +262,32 @@ async function readEventStream(body, onEvent, onComplete) {
   }
 }
 
+const IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const IMAGE_TOKEN_ESTIMATE = 1000;
+
+// VS Code delivers attached images as LanguageModelDataPart instances.
+function imageDataUrl(part) {
+  const DataPart = vscode.LanguageModelDataPart;
+  if (!DataPart || !(part instanceof DataPart)) return undefined;
+  const mimeType = String(part.mimeType || '').toLowerCase().split(';')[0].trim();
+  if (!IMAGE_MIME_TYPES.has(mimeType) || !part.data) return undefined;
+  return `data:${mimeType};base64,${Buffer.from(part.data).toString('base64')}`;
+}
+
 function convertMessages(messages) {
   const converted = [];
   for (const message of messages) {
     const role = message.role === vscode.LanguageModelChatMessageRole.User ? 'user' : 'assistant';
     const text = [];
+    const images = [];
     const toolCalls = [];
     const toolResults = [];
+    const toolImages = [];
     for (const part of message.content) {
-      if (part instanceof vscode.LanguageModelTextPart) {
+      const image = imageDataUrl(part);
+      if (image) {
+        images.push(image);
+      } else if (part instanceof vscode.LanguageModelTextPart) {
         text.push(part.value);
       } else if (part instanceof vscode.LanguageModelToolCallPart) {
         toolCalls.push({
@@ -264,16 +296,35 @@ function convertMessages(messages) {
           function: {name: part.name, arguments: JSON.stringify(part.input)},
         });
       } else if (part instanceof vscode.LanguageModelToolResultPart) {
+        const resultText = [];
+        for (const item of part.content) {
+          const resultImage = imageDataUrl(item);
+          if (resultImage) {
+            toolImages.push(resultImage);
+            resultText.push('[image attached below]');
+          } else if (item instanceof vscode.LanguageModelTextPart) {
+            resultText.push(item.value);
+          } else if (!(vscode.LanguageModelDataPart && item instanceof vscode.LanguageModelDataPart)) {
+            resultText.push(String(item));
+          }
+        }
         toolResults.push({
           role: 'tool',
           tool_call_id: part.callId,
-          content: part.content.map((item) => item instanceof vscode.LanguageModelTextPart
-            ? item.value
-            : String(item)).join(''),
+          content: resultText.join(''),
         });
       }
     }
-    if (text.length || toolCalls.length) {
+    // Images go in OpenAI content parts; only user messages may carry them.
+    if (role === 'user' && images.length) {
+      converted.push({
+        role,
+        content: [
+          ...(text.length ? [{type: 'text', text: text.join('')}] : []),
+          ...images.map((url) => ({type: 'image_url', image_url: {url}})),
+        ],
+      });
+    } else if (text.length || toolCalls.length) {
       converted.push({
         role,
         content: text.join('') || null,
@@ -281,6 +332,16 @@ function convertMessages(messages) {
       });
     }
     converted.push(...toolResults);
+    // Tool messages are text-only, so images returned by tools follow as a user turn.
+    if (toolImages.length) {
+      converted.push({
+        role: 'user',
+        content: [
+          {type: 'text', text: 'Images returned by the tool calls above:'},
+          ...toolImages.map((url) => ({type: 'image_url', image_url: {url}})),
+        ],
+      });
+    }
   }
   return converted;
 }

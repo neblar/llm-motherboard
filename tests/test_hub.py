@@ -686,6 +686,11 @@ class TestComponentHub:
             status, body = self.__call(hub, "GET", "/favicon.svg")
             assert status == 200
             assert body.startswith(b'<svg xmlns="http://www.w3.org/2000/svg"')
+            request = urllib.request.Request(f"http://127.0.0.1:{hub.port}/")
+            with urllib.request.urlopen(request, timeout=60) as response:
+                policy = response.headers["Content-Security-Policy"]
+            # Chat image attachments are data URLs; default-src would block them.
+            assert "img-src 'self' data: blob:" in policy
             page = self.__call(hub, "GET", "/")[1].decode()
             assert 'href="/favicon.svg"' in page
             assert 'id="edit-chat-title"' in page
@@ -717,7 +722,9 @@ class TestComponentHub:
                 in page
             )
             # Composer: auto-growing single textarea inside a floating card.
-            assert 'id="chat-input" required rows="1"' in page
+            assert 'id="chat-input" rows="1"' in page
+            assert 'id="chat-attach"' in page
+            assert 'accept="image/png,image/jpeg,image/gif,image/webp"' in page
             assert ".message-composer textarea { display: block; width: 100%;" in page
             assert "max-height: 40vh; resize: none;" in page
             assert ".message-composer { display: flex; flex-direction: column;" in page
@@ -870,6 +877,69 @@ class TestComponentHub:
                     self.__call(hub, "DELETE", f"/history/{conversation_id}")[0] == 204
                 )
                 assert self.__call(hub, "GET", f"/history/{conversation_id}")[0] == 404
+            finally:
+                hub.stop()
+
+    def test_chat_image_attachments_are_stored_and_sent_to_the_model(self) -> None:
+        image = "data:image/png;base64,iVBORw0KGgo="
+        with FakeModelsServer(["test-model"]) as api:
+            hub = self.__start_hub(api.port)
+            try:
+                conversation_id = json.loads(
+                    self.__call(hub, "POST", "/history", b'{"title":"New chat"}')[1]
+                )["id"]
+                bad = json.dumps(
+                    {
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": "x",
+                                "attachments": [
+                                    {"name": "a.svg", "data_url": "data:image/svg+xml;base64,AA=="}
+                                ],
+                            }
+                        ]
+                    }
+                ).encode()
+                assert (
+                    self.__call(hub, "POST", f"/history/{conversation_id}/messages", bad)[0]
+                    == 400
+                )
+                status, body = self.__call(
+                    hub,
+                    "POST",
+                    f"/history/{conversation_id}/messages",
+                    json.dumps(
+                        {
+                            "messages": [
+                                {
+                                    "role": "user",
+                                    "content": "",
+                                    "attachments": [
+                                        {"name": "shot.png", "data_url": image}
+                                    ],
+                                }
+                            ]
+                        }
+                    ).encode(),
+                )
+                assert status == 200
+                stored = json.loads(body)
+                assert stored["title"] == "shot.png"
+                assert stored["messages"][0]["attachments"] == [
+                    {"name": "shot.png", "mime_type": "image/png", "data_url": image}
+                ]
+                status, _ = self.__call(
+                    hub,
+                    "POST",
+                    f"/history/{conversation_id}/chat",
+                    b'{"model":"test-model"}',
+                )
+                assert status == 200
+                assert api.last_request["messages"][-1] == {
+                    "role": "user",
+                    "content": [{"type": "image_url", "image_url": {"url": image}}],
+                }
             finally:
                 hub.stop()
 
@@ -1528,6 +1598,9 @@ class TestComponentHub:
             assert "this.refreshingModelInformation" not in extension_source
             assert "Could not load LLM Motherboard model catalog" in extension_source
             assert "modelInformationSignature" in extension_source
+            assert "imageInput: true" in extension_source
+            assert "vscode.LanguageModelDataPart" in extension_source
+            assert "type: 'image_url'" in extension_source
             assert (
                 "if (signature !== this.modelInformationSignature)" in extension_source
             )
@@ -1592,16 +1665,14 @@ class TestComponentHub:
             assert self.__call(hub, "DELETE", "/components/demo-project")[0] == 204
             assert agent.wait(timeout=40) == 1
             assert self.__call(hub, "GET", "/components")[1] == b'{"components": []}'
-            gone = json.loads(
-                self.__call(hub, "GET", "/components?disconnected=1")[1]
-            )["components"]
+            gone = json.loads(self.__call(hub, "GET", "/components?disconnected=1")[1])[
+                "components"
+            ]
             assert [(c["name"], c["connected"]) for c in gone] == [
                 ("demo-project", False)
             ]
             assert gone[0]["root"] == str(project)
-            assert (
-                self.__call(hub, "POST", "/components/demo-project/forget")[0] == 204
-            )
+            assert self.__call(hub, "POST", "/components/demo-project/forget")[0] == 204
             assert (
                 self.__call(hub, "GET", "/components?disconnected=1")[1]
                 == b'{"components": []}'
