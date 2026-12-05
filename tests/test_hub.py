@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 from llm_motherboard.components import ComponentError, Job
-from llm_motherboard.hub import ComponentHub
+from llm_motherboard.hub import ComponentHub, prepend_system
 from llm_motherboard.messageboard import MessageBoard
 
 
@@ -267,24 +267,44 @@ class TestSharedSkills:
             finally:
                 hub.stop()
 
-    def test_apply_skills_merges_with_existing_system_messages(self) -> None:
+    def test_prepend_system_merges_with_existing_system_messages(self) -> None:
+        endpoint = "/v1/chat/completions"
+        user = [{"role": "user", "content": "Hi"}]
+        assert prepend_system(endpoint, {"messages": user}, "") == {"messages": user}
+        merged = prepend_system(
+            endpoint,
+            {"messages": [{"role": "system", "content": "Original."}, *user]},
+            "Block.",
+        )["messages"]
+        assert len(merged) == 2
+        assert merged[0]["content"] == "Block.\n\nOriginal."
+        parts = prepend_system(
+            endpoint,
+            {"messages": [{"role": "system", "content": [{"type": "text", "text": "P"}]}]},
+            "Block.",
+        )["messages"]
+        assert parts[0]["content"] == [
+            {"type": "text", "text": "Block."},
+            {"type": "text", "text": "P"},
+        ]
+        inserted = prepend_system(endpoint, {"messages": user}, "Block.")["messages"]
+        assert inserted == [{"role": "system", "content": "Block."}, *user]
+        assert prepend_system("/v1/other", {"x": 1}, "Block.") == {"x": 1}
+
+    def test_every_chat_shares_one_context(self) -> None:
         hub = ComponentHub(0, 1, ["client-key"])
         try:
-            user = [{"role": "user", "content": "Hi"}]
-            assert hub.apply_skills(user) == user
             assert hub.skills_system_prompt() == ""
             hub.skills.create({"name": "s", "instructions": "Skill text."})
-            merged = hub.apply_skills(
-                [{"role": "system", "content": "Original."}, *user]
-            )
-            assert len(merged) == 2
-            assert merged[0]["content"].endswith("Skill text.\n\nOriginal.")
-            parts = hub.apply_skills(
-                [{"role": "system", "content": [{"type": "text", "text": "P"}]}]
-            )
-            assert parts[0]["content"][1] == {"type": "text", "text": "P"}
-            assert "Skill text." in parts[0]["content"][0]["text"]
-            assert hub.apply_skills(user, use_skills=False) == user
+            hub.registry.register("web", "/projects/web", {"read"})
+            context = hub.chat_context("chat:abc")
+            assert context.skills == 1
+            assert {"read_file", "list_files", "board_post"} <= context.tool_names
+            assert "Use connected component tools" in context.system
+            assert "You post as chat:abc." in context.system
+            assert context.system.endswith("Skill text.")
+            bare = hub.chat_context("chat:abc", use_skills=False)
+            assert bare.skills == 0 and "Skill text." not in bare.system
         finally:
             hub.stop()
 
@@ -448,6 +468,116 @@ class TestSharedSkills:
                 assert _call(hub, "GET", "/v1beta/models")[0] == 200
             finally:
                 hub.stop()
+
+    def test_proxy_gives_mcp_clients_the_full_chat_context(self) -> None:
+        with FakeGatewayServer() as gateway:
+            hub = _start_hub(gateway.port)
+            try:
+                hub.skills.create({"name": "on", "instructions": "Enabled skill."})
+                hub.registry.register("web", "/projects/web", {"read"})
+                plain = {"model": "m", "messages": [{"role": "user", "content": "x"}]}
+                status, _ = _call(
+                    hub, "POST", "/v1/chat/completions", json.dumps(plain).encode()
+                )
+                assert status == 200
+                system = gateway.requests[-1]["body"]["messages"][0]["content"]
+                # Without the hub tools only skills are added.
+                assert "Enabled skill." in system
+                assert "messageboard" not in system
+                tool = {
+                    "type": "function",
+                    "function": {"name": "mcp_llm-motherboard_board_post"},
+                }
+                status, _ = _call(
+                    hub,
+                    "POST",
+                    "/v1/chat/completions",
+                    json.dumps({**plain, "tools": [tool]}).encode(),
+                    headers={"X-Motherboard-Client": "VS Code"},
+                )
+                assert status == 200
+                system = gateway.requests[-1]["body"]["messages"][0]["content"]
+                expected = hub.chat_context("client:VS-Code").system
+                assert system == expected
+                assert "You post as client:VS-Code." in system
+                assert "Use connected component tools" in system
+                # Anthropic-shaped tools are recognised too.
+                status, _ = _call(
+                    hub,
+                    "POST",
+                    "/v1/messages",
+                    json.dumps(
+                        {"model": "c", "messages": [], "tools": [{"name": "board_post"}]}
+                    ).encode(),
+                )
+                assert status == 200
+                assert "messageboard" in gateway.requests[-1]["body"]["system"]
+            finally:
+                hub.stop()
+
+    def test_mcp_endpoint_serves_chat_tools(self) -> None:
+        hub = _start_hub()
+        try:
+            hub.registry.register("web", "/projects/web", {"read"})
+
+            def rpc(message: Any, **kwargs: Any) -> tuple[int, Any]:
+                status, body = _call(
+                    hub, "POST", "/mcp", json.dumps(message).encode(), **kwargs
+                )
+                return status, json.loads(body) if body else None
+
+            init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+            assert rpc(init, key=None)[0] == 401
+            status, reply = rpc(init)
+            assert status == 200
+            assert reply["result"]["capabilities"] == {"tools": {}}
+            assert "messageboard" in reply["result"]["instructions"]
+            assert rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}) == (
+                202,
+                None,
+            )
+            status, reply = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+            listed = {tool["name"] for tool in reply["result"]["tools"]}
+            assert listed == hub.chat_context("client:x").tool_names
+            status, reply = rpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "board_post",
+                        "arguments": {"channel": "team", "content": "Hi"},
+                    },
+                },
+                headers={"X-Motherboard-Client": "VS Code"},
+            )
+            assert reply["result"]["isError"] is False
+            assert hub.board.read("team")[0]["author"] == "client:VS-Code"
+            status, reply = rpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {"name": "board_read", "arguments": {}},
+                }
+            )
+            assert reply["result"]["isError"] is True
+            status, reply = rpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {"name": "report_progress", "arguments": {}},
+                }
+            )
+            assert reply["error"]["code"] == -32602
+            assert rpc({"jsonrpc": "2.0", "id": 6, "method": "nope"})[1]["error"][
+                "code"
+            ] == -32601
+            assert rpc([1])[1]["error"]["code"] == -32600
+            assert _call(hub, "GET", "/mcp")[0] == 405
+        finally:
+            hub.stop()
 
     def test_proxy_opt_out_header_skips_skills(self) -> None:
         with FakeGatewayServer() as gateway:
@@ -1669,9 +1799,21 @@ class TestComponentHub:
                 icon = package.read("extension/icon.png")
                 extension_source = package.read("extension/extension.js").decode()
             assert manifest["version"] == "0.1.0"
-            # Model requests always go through the motherboard's /v1 proxy.
-            assert "return hub ? `${hub}/v1`" in extension_source
+            # Model requests always go through the motherboard's API proxy.
+            assert "return hub ? `${hub}${settings().apiPath}`" in extension_source
             assert "motherboardEndpoint(hub, pair.address)" in extension_source
+            # Tunables are settings with documented defaults, not baked constants.
+            properties = manifest["contributes"]["configuration"]["properties"]
+            assert properties["llmMotherboard.apiPath"]["default"] == "/v1"
+            assert properties["llmMotherboard.tools.path"]["default"] == "/mcp"
+            assert properties["llmMotherboard.clientName"]["default"] == "VS Code"
+            assert properties["llmMotherboard.modelPrefixes"]["default"][
+                "github-copilot"
+            ] == "copilot"
+            assert all(
+                property.get("description") for property in properties.values()
+            )
+            assert "onDidChangeConfiguration" in extension_source
             assert "onStartupFinished" in manifest["activationEvents"]
             assert manifest["extensionKind"] == ["workspace", "ui"]
             assert manifest["icon"] == "./icon.png"
@@ -1682,8 +1824,10 @@ class TestComponentHub:
             assert "getCurrentConnection" in extension_source
             assert "/setup/provider" not in extension_source
             assert "model: backendModel" in extension_source
-            assert "name: providerQualifiedModel(metadata)" in extension_source
-            assert "'github-copilot': 'copilot'" in extension_source
+            assert (
+                "name: providerQualifiedModel(metadata, modelPrefixes)"
+                in extension_source
+            )
             assert "this.cachedModelInformation" not in extension_source
             assert "this.refreshingModelInformation" not in extension_source
             assert "Could not load LLM Motherboard model catalog" in extension_source
@@ -2611,7 +2755,7 @@ class TestComponentSummaries:
                 def broken(*_args: Any, **_kwargs: Any) -> Any:
                     raise RuntimeError("boom")
 
-                hub.apply_skills = broken  # type: ignore[method-assign]
+                hub.chat_context = broken  # type: ignore[method-assign]
                 with pytest.raises(RuntimeError):
                     hub.complete_chat("client-key", conversation["id"])
                 messages = hub.history.get(conversation["id"])["messages"]

@@ -132,7 +132,9 @@ remote window when prompted. From inside containers, a `localhost` gateway
 address falls back to `host.docker.internal`.
 VS Code sees one **LLM Motherboard** provider with
 every model currently available from the gateway and routes the selected model
-through the motherboard's `/v1` proxy, so skills apply. Connections saved with
+through the motherboard's `/v1` proxy. The extension also registers the hub's
+MCP server, so VS Code chats get the same tools and context as dashboard chats
+(enable the **LLM Motherboard** tools in the chat tool picker). Connections saved with
 a gateway address are switched to the motherboard's `/v1` automatically.
 Select **Connect LLM Motherboard** once to authorize the VS Code profile. The
 app creates a short-lived, one-use pairing ticket;
@@ -253,6 +255,35 @@ conversations are kept; send `X-Motherboard-Record: off` to skip recording a
 request. `GET /history` returns each conversation's `source` (`motherboard`,
 `integration` or `agent`) and `client`.
 
+### One chat context everywhere
+
+Every chat on the motherboard gets the same context, built in one place
+(`hub.chat_context(author)`):
+
+- **Tools**: component tools (`list_files`, `read_file`, `component_exec`),
+  integration tools (`http_request`, `mcp_call`, `mcp_list_tools`) and the
+  messageboard tools (`board_list`, `board_read`, `board_post`).
+- **System text**: how to use those tools, component summaries, MCP tool
+  listings, the messageboard instructions with the chat's board identity, and
+  the enabled skills.
+
+Dashboard chats (`chat:<conversation-id>`) and agent runs (`agent:<run-id>`)
+run the tools inside the hub. Outside clients get the same tools from the hub's
+MCP server at `POST /mcp` (Streamable HTTP, stateless, client API key), and their
+client runs the tool calls. They post to the board as `client:<name>`, where
+`<name>` comes from `X-Motherboard-Client` or the `User-Agent`. The VS Code
+extension registers this server automatically.
+
+When a proxied request offers the hub's tools (any tool name ending in
+`board_post`, e.g. VS Code's `mcp_..._board_post`), the proxy adds the full
+system text. Requests without them get only the skills, so models are never
+told about tools they cannot call. Other MCP clients can use the server too:
+
+```json
+{"type": "http", "url": "http://<host>:8319/mcp",
+ "headers": {"Authorization": "Bearer <CLIENT_API_KEY>"}}
+```
+
 ### Skills
 
 Skills are reusable Markdown instructions stored in the motherboard's history
@@ -318,10 +349,11 @@ author `component:<name>`.
 | `DELETE /board/<channel>` | Delete a channel and all of its posts (client key only) |
 | `DELETE /board/<channel>/<id>` | Delete one post (client key only) |
 
-Dashboard chat models always get three messageboard tools, even when no
+Every chat gets three messageboard tools (see
+[One chat context everywhere](#one-chat-context-everywhere)), even when no
 component is connected. `board_list()` lists channels. `board_read(channel,
 after?, limit?)` returns at most 20 posts. `board_post(channel, content,
-reply_to?)` creates a post. A chat posts as `chat:<conversation-id>`. Inside the
+reply_to?)` creates a post. Inside the
 hub, call `hub.run_board_tool(author, name, arguments)` to run the same tools
 under any identity, or use `hub.board` (`MessageBoard`: `post`, `read`,
 `wait_for_posts`, `channels`). `hub.board_tools()` returns the tool definitions.

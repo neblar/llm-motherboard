@@ -1,12 +1,31 @@
 const vscode = require('vscode');
 
 const SECRET_KEY = 'llmMotherboard.apiKey';
-const DEFAULT_MAX_INPUT_TOKENS = 128000;
-const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-// Remote containers resolve loopback to themselves; the motherboard is published on the Docker host.
-const LOOPBACK_FALLBACK_HOSTS = ['host.docker.internal'];
+const SETTINGS_SECTION = 'llmMotherboard';
 const reachableOrigins = new Map();
+
+// Every tunable value lives in the llmMotherboard.* settings; their defaults are
+// declared only in package.json. Read on each use, so changes apply live.
+function settings() {
+  const config = vscode.workspace.getConfiguration(SETTINGS_SECTION);
+  return {
+    refreshIntervalMs: config.get('refreshIntervalSeconds') * 1000,
+    chatTimeoutMs: config.get('chatTimeoutSeconds') * 1000,
+    requestTimeoutMs: config.get('requestTimeoutSeconds') * 1000,
+    clientName: config.get('clientName'),
+    apiPath: config.get('apiPath'),
+    loopbackHosts: new Set(config.get('loopbackHosts')),
+    loopbackFallbackHosts: config.get('loopbackFallbackHosts'),
+    defaultMaxInputTokens: config.get('defaultMaxInputTokens'),
+    defaultMaxOutputTokens: config.get('defaultMaxOutputTokens'),
+    imageMimeTypes: new Set(config.get('imageMimeTypes')),
+    imageTokenEstimate: config.get('imageTokenEstimate'),
+    modelPrefixes: config.get('modelPrefixes'),
+    toolsEnabled: config.get('tools.enabled'),
+    toolsLabel: config.get('tools.label'),
+    toolsPath: config.get('tools.path'),
+  };
+}
 
 class MotherboardProvider {
   constructor(context) {
@@ -14,9 +33,19 @@ class MotherboardProvider {
     this.modelInformationSignature = undefined;
     this.modelInformationChanged = new vscode.EventEmitter();
     this.onDidChangeLanguageModelChatInformation = this.modelInformationChanged.event;
+    this.startRefreshTimer();
+  }
+
+  // Polls the model catalog and the hub's tool list; 0 seconds disables polling.
+  startRefreshTimer() {
+    clearInterval(this.refreshTimer);
+    this.refreshTimer = undefined;
+    const interval = settings().refreshIntervalMs;
+    if (!interval) return;
     this.refreshTimer = setInterval(() => {
       void this.refreshModelInformation();
-    }, 30000);
+      void this.mcpProvider?.refresh();
+    }, interval);
   }
 
   async provideLanguageModelChatInformation(options, token) {
@@ -78,8 +107,9 @@ class MotherboardProvider {
         : 'auto';
     }
 
+    const {chatTimeoutMs, clientName} = settings();
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10 * 60 * 1000);
+    const timeout = setTimeout(() => controller.abort(), chatTimeoutMs);
     const cancellation = token.onCancellationRequested(() => controller.abort());
     try {
       const response = await motherboardFetch(`${endpoint}/chat/completions`, {
@@ -88,7 +118,7 @@ class MotherboardProvider {
           Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',
-          'X-Motherboard-Client': 'VS Code',
+          'X-Motherboard-Client': clientName,
         },
         body: JSON.stringify(payload),
         signal: controller.signal,
@@ -139,7 +169,7 @@ class MotherboardProvider {
     };
     (text?.content ?? []).forEach(count);
     // Image bytes are not text; providers bill roughly a fixed amount per image.
-    return Math.ceil(characters / 4) + images * IMAGE_TOKEN_ESTIMATE;
+    return Math.ceil(characters / 4) + images * settings().imageTokenEstimate;
   }
 
   dispose() {
@@ -150,34 +180,28 @@ class MotherboardProvider {
 
 let activeProvider;
 
-const MODEL_PROVIDER_PREFIXES = {
-  'anthropic': 'claude',
-  'google-antigravity-cli': 'agy',
-  'github-copilot': 'copilot',
-  'copilot': 'copilot',
-};
-
-function providerQualifiedModel(metadata) {
+function providerQualifiedModel(metadata, prefixes) {
   const owner = typeof metadata.owned_by === 'string'
     ? metadata.owned_by.toLowerCase()
     : '';
-  const prefix = MODEL_PROVIDER_PREFIXES[owner]
-    ?? owner.replace(/[^a-z0-9._-]/g, '-');
+  const prefix = prefixes[owner] ?? owner.replace(/[^a-z0-9._-]/g, '-');
   if (!prefix || metadata.id.includes('/')) return metadata.id;
-  const modelName = prefix === 'claude' && metadata.id.startsWith('claude-')
-    ? metadata.id.slice('claude-'.length)
+  // Avoid repeating the prefix, e.g. claude/claude-sonnet → claude/sonnet.
+  const modelName = metadata.id.startsWith(`${prefix}-`)
+    ? metadata.id.slice(prefix.length + 1)
     : metadata.id;
   return `${prefix}/${modelName}`;
 }
 
 function modelInformation(_connection, availableModels) {
+  const {modelPrefixes, defaultMaxInputTokens, defaultMaxOutputTokens} = settings();
   const directModels = availableModels.map((metadata) => ({
     id: `backend:${encodeURIComponent(metadata.id)}`,
-    name: providerQualifiedModel(metadata),
+    name: providerQualifiedModel(metadata, modelPrefixes),
     family: 'llm-motherboard',
     version: String(metadata.created ?? '1'),
-    maxInputTokens: positiveNumber(metadata.context_length, DEFAULT_MAX_INPUT_TOKENS),
-    maxOutputTokens: positiveNumber(metadata.max_output_tokens, DEFAULT_MAX_OUTPUT_TOKENS),
+    maxInputTokens: positiveNumber(metadata.context_length, defaultMaxInputTokens),
+    maxOutputTokens: positiveNumber(metadata.max_output_tokens, defaultMaxOutputTokens),
     detail: 'Gateway model',
     tooltip: `Routes through LLM Motherboard to ${metadata.owned_by ?? 'the configured provider'} using model ${metadata.id}.`,
     capabilities: {toolCalling: true, imageInput: true},
@@ -187,15 +211,15 @@ function modelInformation(_connection, availableModels) {
 
 function modelInformationSignature(information) {
   return JSON.stringify(information
-    .map(({id, name}) => ({id, name}))
+    .map(({id, name, maxInputTokens, maxOutputTokens}) => ({id, name, maxInputTokens, maxOutputTokens}))
     .sort((left, right) => left.id.localeCompare(right.id)));
 }
 
-// Every request goes through the motherboard (its /v1 proxy), never straight to
+// Every request goes through the motherboard (its API proxy), never straight to
 // the gateway, so motherboard features such as shared skills always apply. This
 // also migrates connections saved by older versions that pointed at the gateway.
 function motherboardEndpoint(hub, fallback) {
-  return hub ? `${hub}/v1` : normalizeEndpoint(fallback);
+  return hub ? `${hub}${settings().apiPath}` : normalizeEndpoint(fallback);
 }
 
 async function getCurrentConnection(context, apiKey) {
@@ -268,15 +292,13 @@ async function readEventStream(body, onEvent, onComplete) {
   }
 }
 
-const IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-const IMAGE_TOKEN_ESTIMATE = 1000;
 
 // VS Code delivers attached images as LanguageModelDataPart instances.
 function imageDataUrl(part) {
   const DataPart = vscode.LanguageModelDataPart;
   if (!DataPart || !(part instanceof DataPart)) return undefined;
   const mimeType = String(part.mimeType || '').toLowerCase().split(';')[0].trim();
-  if (!IMAGE_MIME_TYPES.has(mimeType) || !part.data) return undefined;
+  if (!settings().imageMimeTypes.has(mimeType) || !part.data) return undefined;
   return `data:${mimeType};base64,${Buffer.from(part.data).toString('base64')}`;
 }
 
@@ -398,7 +420,7 @@ async function receiveProviderPair(context, provider, uri) {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({code}),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(settings().requestTimeoutMs),
     });
     if (!response.ok) throw new Error(response.status === 410
       ? 'This connection request expired or was already used. Start again from the motherboard web app.'
@@ -418,6 +440,10 @@ async function receiveProviderPair(context, provider, uri) {
     await context.secrets.store(SECRET_KEY, pair.api_key);
     configured = true;
     provider.modelInformationChanged.fire();
+    if (provider.mcpProvider) {
+      provider.mcpProvider.version = undefined;
+      provider.mcpProvider.changed.fire();
+    }
     try {
       await reportPairStatus(hub, apiKey, code, 'connected');
     } catch {
@@ -444,14 +470,14 @@ async function reportPairStatus(hub, apiKey, code, status) {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({code, status}),
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(settings().requestTimeoutMs),
   });
   if (!response.ok) throw new Error(`Motherboard status update returned HTTP ${response.status}.`);
 }
 
 async function fetchModels(endpoint, apiKey, token) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const timeout = setTimeout(() => controller.abort(), settings().requestTimeoutMs);
   const cancellation = token?.onCancellationRequested(() => controller.abort());
   try {
     const response = await motherboardFetch(`${endpoint}/models`, {
@@ -476,7 +502,7 @@ async function fetchAvailableModels(endpoint, hub, apiKey, token) {
   const response = await motherboardFetch(`${hub}/setup`, {
     headers: {Authorization: `Bearer ${apiKey}`},
     cache: 'no-store',
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(settings().requestTimeoutMs),
   });
   if (!response.ok) throw new Error(`Could not load LLM Motherboard model catalog: HTTP ${response.status}.`);
   const catalog = await response.json();
@@ -487,8 +513,8 @@ async function fetchAvailableModels(endpoint, hub, apiKey, token) {
   return [...models.values()];
 }
 
-function isLoopback(url) {
-  return LOOPBACK_HOSTS.has(url.hostname);
+function isLoopback(url, loopbackHosts) {
+  return loopbackHosts.has(url.hostname);
 }
 
 async function motherboardFetch(target, init = {}) {
@@ -498,8 +524,11 @@ async function motherboardFetch(target, init = {}) {
   try {
     return await fetch(target, init);
   } catch (error) {
-    if (!isLoopback(url) || init.signal?.aborted) throw error;
-    for (const host of LOOPBACK_FALLBACK_HOSTS) {
+    // Remote containers resolve loopback to themselves; the motherboard is
+    // usually published on the Docker host, so try the configured fallbacks.
+    const {loopbackHosts, loopbackFallbackHosts} = settings();
+    if (!isLoopback(url, loopbackHosts) || init.signal?.aborted) throw error;
+    for (const host of loopbackFallbackHosts) {
       const candidate = new URL(url.origin);
       candidate.hostname = host;
       let response;
@@ -523,9 +552,11 @@ function normalizeEndpoint(value) {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new Error('Use an HTTP(S) URL without embedded credentials, query, or fragment.');
   }
-  return url.pathname.replace(/\/+$/, '').endsWith('/v1')
-    ? `${url.origin}${url.pathname.replace(/\/+$/, '')}`
-    : `${url.origin}${url.pathname.replace(/\/+$/, '')}/v1`;
+  const {apiPath} = settings();
+  const pathname = url.pathname.replace(/\/+$/, '');
+  return pathname.endsWith(apiPath)
+    ? `${url.origin}${pathname}`
+    : `${url.origin}${pathname}${apiPath}`;
 }
 
 function normalizeHub(value) {
@@ -571,13 +602,105 @@ async function enableRemoteCopies(context) {
   if (choice === 'Reload Window') await vscode.commands.executeCommand('workbench.action.reloadWindow');
 }
 
+// The hub's MCP server offers the same tools (components, integrations, board)
+// that dashboard chats and agents get, so VS Code chats behave the same way.
+// The extension knows nothing about individual tools: the hub defines them, and
+// the server definition's version tracks the hub's live tool list, so VS Code
+// reloads the tools whenever the hub changes them. New hub tools therefore never
+// need an extension update.
+class MotherboardMcpProvider {
+  constructor(context) {
+    this.context = context;
+    this.version = undefined;
+    this.changed = new vscode.EventEmitter();
+    this.onDidChangeMcpServerDefinitions = this.changed.event;
+  }
+
+  async provideMcpServerDefinitions() {
+    const connection = this.context.globalState.get('llmMotherboard.connection');
+    const {toolsEnabled, toolsLabel, toolsPath} = settings();
+    if (!toolsEnabled || !connection?.hub || !(await this.context.secrets.get(SECRET_KEY))) return [];
+    if (this.version === undefined) this.version = await this.fetchVersion();
+    return [new vscode.McpHttpServerDefinition(
+      toolsLabel, vscode.Uri.parse(`${connection.hub}${toolsPath}`), {}, this.version,
+    )];
+  }
+
+  // Called on the refresh timer and on settings changes: reload when the hub's
+  // tool list (or a setting that shapes the server) changes.
+  async refresh(force = false) {
+    const version = await this.fetchVersion();
+    if (!force && version === this.version) return;
+    this.version = version;
+    this.changed.fire();
+  }
+
+  // Hash of the hub's live tool list; undefined when tools are off or unpaired.
+  async fetchVersion() {
+    const connection = this.context.globalState.get('llmMotherboard.connection');
+    const apiKey = await this.context.secrets.get(SECRET_KEY);
+    const {toolsEnabled, toolsLabel, toolsPath, clientName, requestTimeoutMs} = settings();
+    if (!toolsEnabled || !connection?.hub || !apiKey) return undefined;
+    const response = await motherboardFetch(`${connection.hub}${toolsPath}`, {
+      method: 'POST',
+      headers: {Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json'},
+      body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'}),
+      signal: AbortSignal.timeout(requestTimeoutMs),
+    });
+    if (!response.ok) throw new Error(`Motherboard tool list returned HTTP ${response.status}.`);
+    const {tools} = (await response.json()).result;
+    const canonical = JSON.stringify({
+      settings: {toolsLabel, toolsPath, clientName},
+      tools: tools
+        .map(({name, description, inputSchema}) => ({name, description, inputSchema}))
+        .sort((left, right) => left.name.localeCompare(right.name)),
+    });
+    return require('crypto').createHash('sha256').update(canonical).digest('hex').slice(0, 16);
+  }
+
+  async resolveMcpServerDefinition(server) {
+    const apiKey = await this.context.secrets.get(SECRET_KEY);
+    if (!apiKey) return undefined;
+    const {clientName, requestTimeoutMs} = settings();
+    // Probe once so loopback hubs resolve to an address this host can reach.
+    const target = server.uri.toString();
+    await motherboardFetch(target, {
+      method: 'POST',
+      headers: {Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json'},
+      body: JSON.stringify({jsonrpc: '2.0', id: 0, method: 'ping'}),
+      signal: AbortSignal.timeout(requestTimeoutMs),
+    });
+    const url = new URL(target);
+    const origin = reachableOrigins.get(url.origin) ?? url.origin;
+    server.uri = vscode.Uri.parse(`${origin}${url.pathname}`);
+    server.headers = {Authorization: `Bearer ${apiKey}`, 'X-Motherboard-Client': clientName};
+    return server;
+  }
+
+  dispose() {
+    this.changed.dispose();
+  }
+}
+
 function activate(context) {
   void enableRemoteCopies(context);
   activeProvider = new MotherboardProvider(context);
   const provider = activeProvider;
+  const mcpProvider = new MotherboardMcpProvider(context);
+  provider.mcpProvider = mcpProvider;
   context.subscriptions.push(
     provider,
+    mcpProvider,
+    vscode.lm.registerMcpServerDefinitionProvider('llm-motherboard.tools', mcpProvider),
     vscode.lm.registerLanguageModelChatProvider('llm-motherboard', provider),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (!event.affectsConfiguration(SETTINGS_SECTION)) return;
+      if (event.affectsConfiguration(`${SETTINGS_SECTION}.refreshIntervalSeconds`)) provider.startRefreshTimer();
+      // Loopback mappings depend on the fallback settings; rediscover them.
+      reachableOrigins.clear();
+      provider.modelInformationChanged.fire();
+      void mcpProvider.refresh(true);
+    }),
     vscode.window.registerUriHandler({handleUri: (uri) => receiveProviderPair(context, provider, uri)}),
     vscode.commands.registerCommand('llm-motherboard.configure', async () => {
       const connection = context.globalState.get('llmMotherboard.connection');

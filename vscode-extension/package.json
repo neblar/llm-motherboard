@@ -28,6 +28,12 @@
     "onStartupFinished"
   ],
   "contributes": {
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "llm-motherboard.tools",
+        "label": "LLM Motherboard"
+      }
+    ],
     "languageModelChatProviders": [
       {
         "vendor": "llm-motherboard",
@@ -40,7 +46,102 @@
         "command": "llm-motherboard.configure",
         "title": "LLM Motherboard: Configure Provider"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "LLM Motherboard",
+      "properties": {
+        "llmMotherboard.tools.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Offer the motherboard's tools (components, integrations, messageboard) to VS Code Chat through its MCP server. The tools themselves are loaded from the motherboard."
+        },
+        "llmMotherboard.tools.label": {
+          "type": "string",
+          "default": "LLM Motherboard",
+          "description": "Name of the motherboard's MCP server in the chat tool picker."
+        },
+        "llmMotherboard.tools.path": {
+          "type": "string",
+          "default": "/mcp",
+          "description": "Path of the motherboard's MCP server, relative to the motherboard address."
+        },
+        "llmMotherboard.apiPath": {
+          "type": "string",
+          "default": "/v1",
+          "description": "Path of the motherboard's OpenAI-compatible API, relative to the motherboard address."
+        },
+        "llmMotherboard.clientName": {
+          "type": "string",
+          "default": "VS Code",
+          "description": "Client name sent to the motherboard (X-Motherboard-Client). It labels recorded conversations and is the messageboard identity (client:<name>)."
+        },
+        "llmMotherboard.refreshIntervalSeconds": {
+          "type": "number",
+          "default": 30,
+          "minimum": 0,
+          "description": "How often to check the motherboard for model and tool changes. 0 disables polling."
+        },
+        "llmMotherboard.chatTimeoutSeconds": {
+          "type": "number",
+          "default": 600,
+          "minimum": 1,
+          "description": "Maximum duration of one chat response."
+        },
+        "llmMotherboard.requestTimeoutSeconds": {
+          "type": "number",
+          "default": 15,
+          "minimum": 1,
+          "description": "Timeout for other motherboard requests (model catalog, pairing, tool list)."
+        },
+        "llmMotherboard.loopbackHosts": {
+          "type": "array",
+          "items": {"type": "string"},
+          "default": ["localhost", "127.0.0.1", "[::1]"],
+          "description": "Host names treated as loopback. If a loopback motherboard is unreachable (e.g. from a container), the fallback hosts are tried."
+        },
+        "llmMotherboard.loopbackFallbackHosts": {
+          "type": "array",
+          "items": {"type": "string"},
+          "default": ["host.docker.internal"],
+          "description": "Hosts to try, in order, when a loopback motherboard address is unreachable."
+        },
+        "llmMotherboard.defaultMaxInputTokens": {
+          "type": "number",
+          "default": 128000,
+          "minimum": 1,
+          "description": "Context window used when the gateway does not report one for a model."
+        },
+        "llmMotherboard.defaultMaxOutputTokens": {
+          "type": "number",
+          "default": 8192,
+          "minimum": 1,
+          "description": "Output limit used when the gateway does not report one for a model."
+        },
+        "llmMotherboard.imageMimeTypes": {
+          "type": "array",
+          "items": {"type": "string"},
+          "default": ["image/png", "image/jpeg", "image/gif", "image/webp"],
+          "description": "Attachment types sent to models as images."
+        },
+        "llmMotherboard.imageTokenEstimate": {
+          "type": "number",
+          "default": 1000,
+          "minimum": 0,
+          "description": "Tokens counted per attached image when estimating prompt size."
+        },
+        "llmMotherboard.modelPrefixes": {
+          "type": "object",
+          "additionalProperties": {"type": "string"},
+          "default": {
+            "anthropic": "claude",
+            "google-antigravity-cli": "agy",
+            "github-copilot": "copilot",
+            "copilot": "copilot"
+          },
+          "description": "Display prefix for model names by the gateway's owned_by value. Unlisted owners use their own name. A model id that already starts with '<prefix>-' drops it (claude-sonnet → claude/sonnet)."
+        }
+      }
+    }
   },
   "scripts": {
     "package": "npx --yes @vscode/vsce package"

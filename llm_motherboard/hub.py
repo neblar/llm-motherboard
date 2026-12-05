@@ -35,6 +35,7 @@ from llm_motherboard.history import ChatHistory
 from llm_motherboard.integrations import (
     HTTP_METHODS,
     INTEGRATION_TOOLS,
+    MCP_PROTOCOL_VERSION,
     MCP_TOOLS,
     HttpComponent,
     IntegrationStore,
@@ -225,6 +226,132 @@ class ToolPolicy:
 
     def permits_exec(self, name: str) -> bool:
         return self.exec_components is None or name in self.exec_components
+
+
+@dataclass(frozen=True)
+class ChatContext:
+    """What the motherboard adds to one chat: OpenAI tools and a system block."""
+
+    tools: list[dict[str, Any]]
+    system: str
+    skills: int
+
+    @property
+    def tool_names(self) -> frozenset[str]:
+        return frozenset(tool["function"]["name"] for tool in self.tools)
+
+
+# Board tool names identify a request whose client attached the hub's MCP tools
+# (clients may prefix them, e.g. VS Code's ``mcp_<server>_board_post``).
+_HUB_TOOL_MARKER = "board_post"
+
+
+def _client_tool_names(payload: dict[str, Any]) -> list[str]:
+    """Tool names a proxied request offers, for any supported API shape."""
+    names: list[str] = []
+    for tool in payload.get("tools") or []:
+        if not isinstance(tool, dict):
+            continue
+        function = tool.get("function")
+        if isinstance(function, dict):  # OpenAI chat completions
+            names.append(str(function.get("name", "")))
+        elif "name" in tool:  # Anthropic messages, OpenAI responses
+            names.append(str(tool["name"]))
+        for declaration in tool.get("functionDeclarations") or tool.get(
+            "function_declarations"
+        ) or []:  # Gemini
+            if isinstance(declaration, dict):
+                names.append(str(declaration.get("name", "")))
+    return names
+
+
+def prepend_system(
+    endpoint: str, payload: dict[str, Any], block: str
+) -> dict[str, Any]:
+    """Put ``block`` ahead of a request's own system text, for any API shape.
+
+    Never adds a competing system message: an existing one is extended
+    (string or content-part list). Unknown endpoints are returned unchanged.
+    """
+    if not block:
+        return payload
+    if endpoint == "/v1/chat/completions":
+        messages = payload.get("messages")
+        if not isinstance(messages, list):
+            raise ComponentError(400, "messages must be a list")
+        messages = list(messages)
+        first = messages[0] if messages else None
+        if isinstance(first, dict) and first.get("role") == "system":
+            existing = first.get("content")
+            if isinstance(existing, list):
+                messages[0] = {
+                    **first,
+                    "content": [{"type": "text", "text": block}, *existing],
+                }
+            else:
+                text = f"{block}\n\n{existing}" if existing else block
+                messages[0] = {**first, "content": text}
+        else:
+            messages.insert(0, {"role": "system", "content": block})
+        return {**payload, "messages": messages}
+    if endpoint in ("/v1/messages", "/v1/messages/count_tokens"):
+        system = payload.get("system")
+        if system is None or system == "" or system == []:
+            merged: str | list[Any] = block
+        elif isinstance(system, str):
+            merged = f"{block}\n\n{system}"
+        elif isinstance(system, list):
+            merged = [{"type": "text", "text": block}, *system]
+        else:
+            raise ComponentError(
+                400, "system must be a string or a list of content blocks"
+            )
+        return {**payload, "system": merged}
+    if endpoint.startswith("/v1beta/models/") and endpoint.endswith(
+        (":generateContent", ":streamGenerateContent", ":countTokens")
+    ):
+        key = (
+            "system_instruction"
+            if "system_instruction" in payload
+            else "systemInstruction"
+        )
+        existing = payload.get(key)
+        if existing is None:
+            parts: list[Any] = []
+        elif isinstance(existing, str):
+            parts = [{"text": existing}] if existing else []
+        elif isinstance(existing, dict) and isinstance(existing.get("parts", []), list):
+            parts = list(existing.get("parts", []))
+        else:
+            raise ComponentError(
+                400, f"{key} must be a string or a content object with parts"
+            )
+        base = existing if isinstance(existing, dict) else {}
+        return {**payload, key: {**base, "parts": [{"text": block}, *parts]}}
+    if endpoint == "/v1/responses":
+        instructions = payload.get("instructions")
+        if instructions is not None and not isinstance(instructions, str):
+            raise ComponentError(400, "instructions must be a string")
+        merged_text = f"{block}\n\n{instructions}" if instructions else block
+        return {**payload, "instructions": merged_text}
+    return payload
+
+
+def _jsonrpc_error(request_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "error": {"code": code, "message": message},
+    }
+
+
+def client_author(name: str) -> str:
+    """Board identity for an outside client, e.g. ``client:VS-Code``."""
+    cleaned = "".join(
+        char if char.isascii() and (char.isalnum() or char in "._:@-") else "-"
+        for char in name.strip()
+    ).strip("-")
+    return f"client:{cleaned[:64] or 'api'}"
 
 
 class ComponentHub:
@@ -609,118 +736,136 @@ class ComponentHub:
             sections.append(f"{heading}\n\n{skill['instructions'].strip()}")
         return "\n\n".join(sections)
 
-    def __system_block(self, extra_system: str, use_skills: bool) -> str:
-        parts = [
-            extra_system.strip(),
-            self.skills_system_prompt() if use_skills else "",
-        ]
-        return "\n\n".join(part for part in parts if part)
-
-    def apply_skills(
+    def chat_context(
         self,
-        messages: list[dict[str, Any]],
+        author: str,
+        *,
+        components: list[dict[str, Any]] | None = None,
+        policy: ToolPolicy | None = None,
         extra_system: str = "",
+        extra_tools: list[dict[str, Any]] | None = None,
         use_skills: bool = True,
-    ) -> list[dict[str, Any]]:
-        """Merge hub instructions and enabled skills into OpenAI chat messages.
+    ) -> ChatContext:
+        """The tools and system text every chat on the motherboard gets.
 
-        Produces at most one leading system message: an existing one is extended
-        (string or content-part list) rather than competing with a second one.
+        Dashboard chats, agent runs, and proxied client chats all build their
+        context here, so they see the same skills, components, and board.
+        ``author`` is who board posts made through these tools appear from.
         """
-        messages = list(messages)
-        block = self.__system_block(extra_system, use_skills)
-        if not block:
-            return messages
-        first = messages[0] if messages else None
-        if isinstance(first, dict) and first.get("role") == "system":
-            existing = first.get("content")
-            if isinstance(existing, str) and existing:
-                messages[0] = {**first, "content": f"{block}\n\n{existing}"}
-                return messages
-            if isinstance(existing, list):
-                messages[0] = {
-                    **first,
-                    "content": [{"type": "text", "text": block}, *existing],
-                }
-                return messages
-            if not existing:
-                messages[0] = {**first, "content": block}
-                return messages
-        messages.insert(0, {"role": "system", "content": block})
-        return messages
-
-    def apply_skills_anthropic(
-        self, payload: dict[str, Any], use_skills: bool = True
-    ) -> dict[str, Any]:
-        """Merge enabled skills into an Anthropic Messages top-level ``system``."""
-        block = self.__system_block("", use_skills)
-        if not block:
-            return payload
-        system = payload.get("system")
-        if system is None or system == "" or system == []:
-            merged: str | list[Any] = block
-        elif isinstance(system, str):
-            merged = f"{block}\n\n{system}"
-        elif isinstance(system, list):
-            merged = [{"type": "text", "text": block}, *system]
-        else:
-            raise ComponentError(
-                400, "system must be a string or a list of content blocks"
-            )
-        return {**payload, "system": merged}
-
-    def apply_skills_gemini(
-        self, payload: dict[str, Any], use_skills: bool = True
-    ) -> dict[str, Any]:
-        """Merge enabled skills into a Gemini ``systemInstruction``."""
-        block = self.__system_block("", use_skills)
-        if not block:
-            return payload
-        key = (
-            "system_instruction"
-            if "system_instruction" in payload
-            else ("systemInstruction")
+        policy = policy or ToolPolicy()
+        if components is None:
+            components = self.registry.list() + self.integration_components()
+        tools, tool_instructions = self.__chat_tool_context(
+            components, policy.exec_components
         )
-        existing = payload.get(key)
-        if existing is None:
-            parts: list[Any] = []
-        elif isinstance(existing, str):
-            parts = [{"text": existing}] if existing else []
-        elif isinstance(existing, dict) and isinstance(existing.get("parts", []), list):
-            parts = list(existing.get("parts", []))
-        else:
-            raise ComponentError(
-                400, f"{key} must be a string or a content object with parts"
+        # Only brief on components the tools can actually use.
+        usable = [
+            item
+            for item in components
+            if "read" in item.get("allow", [])
+            or (
+                "exec" in item.get("allow", [])
+                and policy.permits_exec(str(item.get("name", "")))
             )
-        base = existing if isinstance(existing, dict) else {}
-        return {**payload, key: {**base, "parts": [{"text": block}, *parts]}}
+        ]
+        briefing = self.component_briefing(usable) if usable else ""
+        integration_tools, integration_text = self.__integration_context(
+            components, policy
+        )
+        component_text = (
+            "Use connected component tools when useful. "
+            + tool_instructions
+            + " If no component is specified, choose the most relevant one based on "
+            "the user's request. Do not claim capabilities beyond the tools "
+            "available in this chat."
+            + (f"\n\n{briefing}" if briefing else "")
+            if tools
+            else ""
+        )
+        skills = self.skills.enabled() if use_skills else []
+        system = "\n\n".join(
+            part
+            for part in (
+                extra_system.strip(),
+                component_text,
+                integration_text,
+                f"{self.board_instructions()} You post as {author}.",
+                self.skills_system_prompt(skills),
+            )
+            if part
+        )
+        # Messageboard tools are always available, with or without components.
+        return ChatContext(
+            [*tools, *integration_tools, *self.board_tools(), *(extra_tools or [])],
+            system,
+            len(skills),
+        )
 
-    def apply_skills_payload(
-        self, endpoint: str, payload: dict[str, Any], use_skills: bool = True
-    ) -> dict[str, Any]:
-        """Apply skills to a gateway request body based on its API shape."""
-        if endpoint == "/v1/chat/completions":
-            messages = payload.get("messages")
-            if not isinstance(messages, list):
-                raise ComponentError(400, "messages must be a list")
-            applied = self.apply_skills(messages, use_skills=use_skills)
-            return {**payload, "messages": applied}
-        if endpoint in ("/v1/messages", "/v1/messages/count_tokens"):
-            return self.apply_skills_anthropic(payload, use_skills)
-        if endpoint.startswith("/v1beta/models/") and endpoint.endswith(
-            (":generateContent", ":streamGenerateContent", ":countTokens")
-        ):
-            return self.apply_skills_gemini(payload, use_skills)
-        if endpoint == "/v1/responses":
-            block = self.__system_block("", use_skills)
-            instructions = payload.get("instructions")
-            if not block:
-                return payload
-            if instructions is not None and not isinstance(instructions, str):
-                raise ComponentError(400, "instructions must be a string")
-            merged = f"{block}\n\n{instructions}" if instructions else block
-            return {**payload, "instructions": merged}
-        return payload
+    def mcp_request(self, message: Any, author: str) -> dict[str, Any] | None:
+        """Answer one JSON-RPC message for the hub's MCP server.
+
+        The server offers exactly the tools of :meth:`chat_context`, run the same
+        way as in dashboard chats, so outside clients behave like any other chat.
+        Returns None for notifications.
+        """
+        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+            return _jsonrpc_error(None, -32600, "invalid JSON-RPC request")
+        request_id = message.get("id")
+        method = message.get("method")
+        params = message.get("params") or {}
+        if request_id is None:
+            return None  # notifications/initialized and friends need no answer
+        if not isinstance(params, dict):
+            return _jsonrpc_error(request_id, -32602, "params must be an object")
+        if method == "initialize":
+            requested = params.get("protocolVersion")
+            result: dict[str, Any] = {
+                "protocolVersion": (
+                    requested if isinstance(requested, str) else MCP_PROTOCOL_VERSION
+                ),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "llm-motherboard", "version": "0.1"},
+                "instructions": self.chat_context(author, use_skills=False).system,
+            }
+        elif method == "ping":
+            result = {}
+        elif method == "tools/list":
+            result = {
+                "tools": [
+                    {
+                        "name": tool["function"]["name"],
+                        "description": tool["function"].get("description", ""),
+                        "inputSchema": tool["function"].get(
+                            "parameters", {"type": "object"}
+                        ),
+                    }
+                    for tool in self.chat_context(author).tools
+                ]
+            }
+        elif method == "tools/call":
+            name = params.get("name")
+            arguments = params.get("arguments") or {}
+            if not isinstance(name, str) or not isinstance(arguments, dict):
+                return _jsonrpc_error(
+                    request_id, -32602, "name and an arguments object are required"
+                )
+            if name not in self.chat_context(author).tool_names:
+                return _jsonrpc_error(request_id, -32602, f"unknown tool {name}")
+            status, text, _ = self.__execute_tool(
+                {
+                    "name": name,
+                    "component": arguments.get("component"),
+                    "arguments": arguments,
+                    "author": author,
+                }
+            )
+            result = {
+                "content": [{"type": "text", "text": text}],
+                "isError": status != "complete",
+            }
+        else:
+            return _jsonrpc_error(request_id, -32601, f"unknown method {method}")
+        return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
     def list_components(
         self, include_disconnected: bool = False
@@ -1186,6 +1331,24 @@ class ComponentHub:
             except Exception:  # noqa: BLE001 - keep the scheduler alive
                 pass
 
+    def __proxy_system(
+        self, payload: dict[str, Any], headers: Any, use_skills: bool
+    ) -> tuple[str, int]:
+        """System block for a proxied request, and how many skills it applies.
+
+        A client that attached the hub's MCP tools gets the full chat context,
+        exactly like dashboard chats and agents. Any other client only gets the
+        skills: describing tools it cannot call would mislead the model.
+        """
+        names = _client_tool_names(payload)
+        if any(name.endswith(_HUB_TOOL_MARKER) for name in names):
+            context = self.chat_context(
+                client_author(transcripts.client_of(headers)), use_skills=use_skills
+            )
+            return context.system, context.skills
+        skills = self.skills.enabled() if use_skills else []
+        return self.skills_system_prompt(skills), len(skills)
+
     def proxy_gateway(
         self,
         method: str,
@@ -1194,13 +1357,14 @@ class ComponentHub:
         body: bytes,
         use_skills: bool = True,
     ) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse, int]:
-        """Forward one request to the gateway with shared skills applied.
+        """Forward one request to the gateway with the motherboard context added.
 
-        Returns the open connection and response so the caller can relay the
-        body incrementally; the caller must close the connection.
+        Returns the open connection, the response (so the caller can relay the
+        body incrementally; the caller must close the connection), and how many
+        skills were applied.
         """
         endpoint = "/" + urllib.parse.urlsplit(path).path.strip("/")
-        applied = len(self.skills.enabled()) if use_skills else 0
+        applied = 0
         data: bytes | None = None
         if method == "POST":
             try:
@@ -1209,7 +1373,8 @@ class ComponentHub:
                 raise ComponentError(400, f"invalid JSON body: {error}") from error
             if not isinstance(payload, dict):
                 raise ComponentError(400, "JSON body must be an object")
-            payload = self.apply_skills_payload(endpoint, payload, use_skills)
+            system, applied = self.__proxy_system(payload, headers, use_skills)
+            payload = prepend_system(endpoint, payload, system)
             data = json.dumps(payload).encode()
         forward = {
             name: value
@@ -1317,7 +1482,6 @@ class ComponentHub:
             model,
             components=self.registry.list() + self.integration_components(),
             author=f"chat:{conversation_id}",
-            board_note=f" In this chat you post as chat:{conversation_id}.",
         )
         return self.history.get(conversation_id)
 
@@ -1329,7 +1493,6 @@ class ComponentHub:
         *,
         components: list[dict[str, Any]],
         author: str,
-        board_note: str,
         policy: ToolPolicy | None = None,
         max_rounds: int = __CHAT_MAX_ROUNDS,
         extra_system: str = "",
@@ -1360,61 +1523,19 @@ class ComponentHub:
         try:
             # Context building may fail too (e.g. a hostile integration);
             # the handlers below then clean up the live row.
-            tools, tool_instructions = self.__chat_tool_context(
-                components, policy.exec_components
+            context = self.chat_context(
+                author,
+                components=components,
+                policy=policy,
+                extra_system=extra_system,
+                extra_tools=extra_tools,
             )
-            # Only brief on components the tools can actually use.
-            usable = [
-                item
-                for item in components
-                if "read" in item.get("allow", [])
-                or (
-                    "exec" in item.get("allow", [])
-                    and policy.permits_exec(str(item.get("name", "")))
-                )
-            ]
-            briefing = self.component_briefing(usable) if usable else ""
-            integration_tools, integration_text = self.__integration_context(
-                components, policy
-            )
-            component_text = "\n\n".join(
-                part
-                for part in (
-                    (
-                        (
-                            "Use connected component tools when useful. "
-                            + tool_instructions
-                            + " If no component is specified, choose the most relevant "
-                            "one based on the user's request. Do not claim capabilities "
-                            "beyond the tools available in this chat."
-                            + (f"\n\n{briefing}" if briefing else "")
-                        )
-                        if tools
-                        else ""
-                    ),
-                    integration_text,
-                )
-                if part
-            )
-            # Messageboard tools are always available, with or without components.
-            tools = [
-                *tools,
-                *integration_tools,
-                *self.board_tools(),
-                *(extra_tools or []),
-            ]
-            gateway_messages = self.apply_skills(
-                self.__history_messages(conversation["messages"]),
-                "\n\n".join(
-                    part
-                    for part in (
-                        extra_system.strip(),
-                        component_text,
-                        self.board_instructions() + board_note,
-                    )
-                    if part
-                ),
-            )
+            tools = context.tools
+            gateway_messages = prepend_system(
+                "/v1/chat/completions",
+                {"messages": self.__history_messages(conversation["messages"])},
+                context.system,
+            )["messages"]
             for round_index in range(max_rounds):
                 if checkpoint is not None:
                     checkpoint()
@@ -1639,9 +1760,6 @@ class ComponentHub:
             run["model"],
             components=components,
             author=author,
-            board_note=(
-                f" You post as {author}; your own channel is {run['channel']}."
-            ),
             policy=policy,
             max_rounds=run["max_steps"],
             extra_system=agent_system_prompt(run, kinds),
@@ -2576,6 +2694,22 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                     raise ComponentError(400, "post id must be an integer")
                 hub.board.delete_post(channel, int(post_id))
                 self.__raw(204, b"")
+            case ("POST", ["mcp"]):
+                self.__require_client()
+                try:
+                    message = json.loads(body or b"null")
+                except json.JSONDecodeError:
+                    message = None
+                author = client_author(transcripts.client_of(self.headers))
+                reply = hub.mcp_request(message, author)
+                if reply is None:
+                    self.__raw(202, b"")
+                else:
+                    self.__json(200, reply)
+            case ("GET" | "DELETE", ["mcp"]):
+                # Stateless server: no server-initiated stream and no sessions.
+                self.__require_client()
+                self.__raw(405, b"", {"Allow": "POST"})
             case (
                 ("GET", ["v1", "models"])
                 | ("POST", ["v1", "chat", "completions"])
