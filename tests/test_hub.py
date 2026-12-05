@@ -280,7 +280,11 @@ class TestSharedSkills:
         assert merged[0]["content"] == "Block.\n\nOriginal."
         parts = prepend_system(
             endpoint,
-            {"messages": [{"role": "system", "content": [{"type": "text", "text": "P"}]}]},
+            {
+                "messages": [
+                    {"role": "system", "content": [{"type": "text", "text": "P"}]}
+                ]
+            },
             "Block.",
         )["messages"]
         assert parts[0]["content"] == [
@@ -507,7 +511,11 @@ class TestSharedSkills:
                     "POST",
                     "/v1/messages",
                     json.dumps(
-                        {"model": "c", "messages": [], "tools": [{"name": "board_post"}]}
+                        {
+                            "model": "c",
+                            "messages": [],
+                            "tools": [{"name": "board_post"}],
+                        }
                     ).encode(),
                 )
                 assert status == 200
@@ -571,9 +579,10 @@ class TestSharedSkills:
                 }
             )
             assert reply["error"]["code"] == -32602
-            assert rpc({"jsonrpc": "2.0", "id": 6, "method": "nope"})[1]["error"][
-                "code"
-            ] == -32601
+            assert (
+                rpc({"jsonrpc": "2.0", "id": 6, "method": "nope"})[1]["error"]["code"]
+                == -32601
+            )
             assert rpc([1])[1]["error"]["code"] == -32600
             assert _call(hub, "GET", "/mcp")[0] == 405
         finally:
@@ -1807,12 +1816,11 @@ class TestComponentHub:
             assert properties["llmMotherboard.apiPath"]["default"] == "/v1"
             assert properties["llmMotherboard.tools.path"]["default"] == "/mcp"
             assert properties["llmMotherboard.clientName"]["default"] == "VS Code"
-            assert properties["llmMotherboard.modelPrefixes"]["default"][
-                "github-copilot"
-            ] == "copilot"
-            assert all(
-                property.get("description") for property in properties.values()
+            assert (
+                properties["llmMotherboard.modelPrefixes"]["default"]["github-copilot"]
+                == "copilot"
             )
+            assert all(property.get("description") for property in properties.values())
             assert "onDidChangeConfiguration" in extension_source
             assert "onStartupFinished" in manifest["activationEvents"]
             assert manifest["extensionKind"] == ["workspace", "ui"]
