@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from llm_motherboard import db
 from llm_motherboard.components import ComponentError
 from llm_motherboard.messageboard import MessageBoard, validate_channel
 
@@ -264,12 +265,8 @@ class AgentStore:
     )
 
     def __init__(self, path: str = ":memory:") -> None:
-        self.__connection = sqlite3.connect(path, check_same_thread=False)
-        self.__connection.row_factory = sqlite3.Row
+        self.__connection = db.connect(path)
         self.__lock = threading.Lock()
-        if path != ":memory:":
-            self.__connection.execute("PRAGMA journal_mode=WAL")
-            self.__connection.execute("PRAGMA synchronous=NORMAL")
         with self.__connection:
             self.__connection.execute("""
                 CREATE TABLE IF NOT EXISTS agent_runs (

@@ -3697,3 +3697,21 @@ class TestAgents:
             assert "createTranscript(" in page
         finally:
             hub.stop()
+
+
+def test_sse_events_handles_events_split_across_reads() -> None:
+    from llm_motherboard.hub import _sse_events
+
+    stream = (
+        b': keep-alive\n\ndata: {"a": 1}\n\ndata: {"b": "x\\ny"}\n\n'
+        b'data: [DONE]\n\ndata: {"ignored": true}\n\n'
+    )
+    for size in (1, 2, 7, len(stream)):
+        chunks = [stream[i : i + size] for i in range(0, len(stream), size)]
+        reader = io.BytesIO(b"".join(chunks))
+        reader.read1 = lambda _n, r=reader, s=size: r.read(s)  # type: ignore[method-assign]
+        assert list(_sse_events(reader)) == [{"a": 1}, {"b": "x\ny"}]
+    # A final event without a trailing newline is still delivered.
+    assert list(_sse_events(io.BytesIO(b'data: {"c": 3}'))) == [{"c": 3}]
+    with pytest.raises(ComponentError):
+        list(_sse_events(io.BytesIO(b"data: {not json}\n\n")))

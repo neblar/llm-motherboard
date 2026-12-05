@@ -13,6 +13,8 @@ import threading
 import time
 from typing import Any
 
+from llm_motherboard import db
+
 MAX_SUMMARY_BYTES = 8 * 1024
 MAX_HEADLINE_CHARS = 200
 MAX_EXCERPT_CHARS = 300
@@ -63,16 +65,12 @@ class SummaryStore:
     )
 
     def __init__(self, path: str = ":memory:") -> None:
-        self.__connection = sqlite3.connect(path, check_same_thread=False)
-        self.__connection.row_factory = sqlite3.Row
+        self.__connection = db.connect(path)
         self.__lock = threading.Lock()
         # Per component: (number of dirty marks so far, latest reason). A
         # generation remembers the count when it starts; marks made while it
         # runs keep the saved summary dirty.
         self.__marks: dict[str, tuple[int, str]] = {}
-        if path != ":memory:":
-            self.__connection.execute("PRAGMA journal_mode=WAL")
-            self.__connection.execute("PRAGMA synchronous=NORMAL")
         with self.__connection:
             self.__connection.execute("""
                 CREATE TABLE IF NOT EXISTS component_summaries (

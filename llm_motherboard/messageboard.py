@@ -9,6 +9,7 @@ import threading
 import time
 from typing import Any
 
+from llm_motherboard import db
 from llm_motherboard.components import ComponentError
 
 CHANNEL_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}")
@@ -71,14 +72,10 @@ class MessageBoard:
         max_posts_per_channel: int = DEFAULT_MAX_POSTS_PER_CHANNEL,
     ) -> None:
         self.max_posts_per_channel = max_posts_per_channel
-        self.__connection = sqlite3.connect(path, check_same_thread=False)
-        self.__connection.row_factory = sqlite3.Row
+        self.__connection = db.connect(path)
         self.__lock = threading.Lock()
         self.__posted = threading.Condition()
         self.__closed = False
-        if path != ":memory:":
-            self.__connection.execute("PRAGMA journal_mode=WAL")
-            self.__connection.execute("PRAGMA synchronous=NORMAL")
         with self.__connection:
             # AUTOINCREMENT keeps ids monotonic even after deletions, so
             # ``after`` cursors never see a reused id.

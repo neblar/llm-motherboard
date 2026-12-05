@@ -227,13 +227,18 @@ def parse_request(endpoint: str, payload: dict[str, Any]) -> list[Message]:
 
 def _events(body: bytes) -> list[Any]:
     """Decoded JSON objects from a server-sent event stream."""
+    payloads = [
+        data
+        for line in body.decode("utf-8", "replace").splitlines()
+        if line.startswith("data:") and (data := line[5:].strip()) and data != "[DONE]"
+    ]
+    try:
+        # One parse for the whole stream is far cheaper than one per event.
+        return json.loads("[" + ",".join(payloads) + "]")
+    except ValueError:
+        pass
     events = []
-    for line in body.decode("utf-8", "replace").splitlines():
-        if not line.startswith("data:"):
-            continue
-        data = line[5:].strip()
-        if not data or data == "[DONE]":
-            continue
+    for data in payloads:
         try:
             events.append(json.loads(data))
         except ValueError:

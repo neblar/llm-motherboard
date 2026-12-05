@@ -23,6 +23,7 @@ import urllib.request
 from collections.abc import Iterable
 from typing import Any
 
+from llm_motherboard import db
 from llm_motherboard.components import ComponentError
 
 TYPES = ("http", "mcp")
@@ -270,12 +271,8 @@ class IntegrationStore:
     """Thread-safe SQLite storage for integration components."""
 
     def __init__(self, path: str = ":memory:") -> None:
-        self.__connection = sqlite3.connect(path, check_same_thread=False)
-        self.__connection.row_factory = sqlite3.Row
+        self.__connection = db.connect(path)
         self.__lock = threading.Lock()
-        if path != ":memory:":
-            self.__connection.execute("PRAGMA journal_mode=WAL")
-            self.__connection.execute("PRAGMA synchronous=NORMAL")
         with self.__connection:
             self.__connection.execute("""
                 CREATE TABLE IF NOT EXISTS integration_components (
@@ -767,8 +764,8 @@ class McpComponent(_Client):
                 ) from error
 
     def __initialize(self) -> None:
-        self.__session_id = None
-        self.__protocol = None
+        # The current session stays usable until the new one replaces it, so
+        # concurrent tool calls are not sent without a session meanwhile.
         try:
             result = self.__rpc(
                 "initialize",
@@ -823,10 +820,11 @@ class McpComponent(_Client):
             "Accept": "application/json, text/event-stream",
             **self._headers,
         }
-        if self.__session_id:
-            headers["Mcp-Session-Id"] = self.__session_id
-        if self.__protocol:
-            headers["MCP-Protocol-Version"] = self.__protocol
+        if method != "initialize":  # a new session starts without one
+            if self.__session_id:
+                headers["Mcp-Session-Id"] = self.__session_id
+            if self.__protocol:
+                headers["MCP-Protocol-Version"] = self.__protocol
         request = urllib.request.Request(
             self.url, data=json.dumps(message).encode(), method="POST", headers=headers
         )

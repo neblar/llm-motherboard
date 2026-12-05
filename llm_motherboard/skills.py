@@ -9,6 +9,7 @@ import time
 import uuid
 from typing import Any
 
+from llm_motherboard import db
 from llm_motherboard.components import ComponentError
 
 NAME_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}")
@@ -27,12 +28,8 @@ class SkillStore:
     __COLUMNS = "id, name, description, instructions, enabled, created_at, updated_at"
 
     def __init__(self, path: str = ":memory:") -> None:
-        self.__connection = sqlite3.connect(path, check_same_thread=False)
-        self.__connection.row_factory = sqlite3.Row
+        self.__connection = db.connect(path)
         self.__lock = threading.Lock()
-        if path != ":memory:":
-            self.__connection.execute("PRAGMA journal_mode=WAL")
-            self.__connection.execute("PRAGMA synchronous=NORMAL")
         with self.__connection:
             self.__connection.execute("""
                 CREATE TABLE IF NOT EXISTS skills (
@@ -58,7 +55,12 @@ class SkillStore:
         return [self.__skill(row) for row in rows]
 
     def enabled(self) -> list[dict[str, Any]]:
-        return [skill for skill in self.list() if skill["enabled"]]
+        with self.__lock:
+            rows = self.__connection.execute(
+                f"SELECT {self.__COLUMNS} FROM skills WHERE enabled = 1 "
+                "ORDER BY name COLLATE NOCASE"
+            ).fetchall()
+        return [self.__skill(row) for row in rows]
 
     def get(self, name: str) -> dict[str, Any]:
         with self.__lock:

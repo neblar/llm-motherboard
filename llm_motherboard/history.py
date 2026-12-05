@@ -1,26 +1,27 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 import uuid
 from typing import Any
 
+from llm_motherboard import db
+
 # Conversations recorded from requests relayed by the motherboard are capped.
 MAX_RECORDED_CONVERSATIONS = 500
+
+
+class ConversationNotFound(KeyError):
+    """No conversation has the requested id."""
+
+
 _COLUMNS = "id, title, mode, model, component, source, client, created_at, updated_at"
 
 
 class ChatHistory:
     def __init__(self, path: str = ":memory:") -> None:
-        self.__connection = sqlite3.connect(path, check_same_thread=False)
-        self.__connection.row_factory = sqlite3.Row
+        self.__connection = db.connect(path)
         self.__lock = threading.Lock()
-        if path != ":memory:":
-            # WAL + NORMAL avoids an fsync per commit; chat progress writes are
-            # frequent and individually unimportant, so this is a safe trade.
-            self.__connection.execute("PRAGMA journal_mode=WAL")
-            self.__connection.execute("PRAGMA synchronous=NORMAL")
         with self.__connection:
             self.__connection.executescript("""
                 CREATE TABLE IF NOT EXISTS conversations (
@@ -78,6 +79,19 @@ class ChatHistory:
                 self.__connection.execute(
                     "ALTER TABLE messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'"
                 )
+            # Every per-conversation read/update/delete filters on these.
+            self.__connection.execute(
+                "CREATE INDEX IF NOT EXISTS messages_conversation "
+                "ON messages(conversation_id, id)"
+            )
+            self.__connection.execute(
+                "CREATE INDEX IF NOT EXISTS conversations_source_client "
+                "ON conversations(source, client, updated_at)"
+            )
+            self.__connection.execute(
+                "CREATE INDEX IF NOT EXISTS conversations_updated "
+                "ON conversations(updated_at)"
+            )
 
     def create(
         self,
@@ -206,7 +220,7 @@ class ChatHistory:
                 (conversation_id,),
             ).fetchone()
             if row is None:
-                raise KeyError(conversation_id)
+                raise ConversationNotFound(conversation_id)
             messages = self.__connection.execute(
                 "SELECT id, role, content, model, attachments, created_at "
                 "FROM messages WHERE conversation_id = ? ORDER BY id",
@@ -239,7 +253,7 @@ class ChatHistory:
                 ).fetchone()
                 is None
             ):
-                raise KeyError(conversation_id)
+                raise ConversationNotFound(conversation_id)
             self.__connection.executemany(
                 "INSERT INTO messages (conversation_id, role, content, model, "
                 "attachments) VALUES (?, ?, ?, ?, ?)",
@@ -259,46 +273,29 @@ class ChatHistory:
                 (conversation_id,),
             )
 
-    def append_tool_activity(self, conversation_id: str, content: str) -> int:
+    def __append_role(
+        self, conversation_id: str, role: str, content: str, touch: bool = True
+    ) -> int:
         with self.__lock, self.__connection:
             cursor = self.__connection.execute(
-                "INSERT INTO messages (conversation_id, role, content) VALUES (?, 'tool', ?)",
-                (conversation_id, content),
+                "INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)",
+                (conversation_id, role, content),
             )
-            self.__connection.execute(
-                "UPDATE conversations SET updated_at = unixepoch('now') WHERE id = ?",
-                (conversation_id,),
-            )
+            if touch:
+                self.__connection.execute(
+                    "UPDATE conversations SET updated_at = unixepoch('now') WHERE id = ?",
+                    (conversation_id,),
+                )
             return int(cursor.lastrowid)
+
+    def append_tool_activity(self, conversation_id: str, content: str) -> int:
+        return self.__append_role(conversation_id, "tool", content)
 
     def append_status(self, conversation_id: str, content: str) -> int:
-        with self.__lock, self.__connection:
-            cursor = self.__connection.execute(
-                "INSERT INTO messages (conversation_id, role, content) VALUES (?, 'status', ?)",
-                (conversation_id, content),
-            )
-            self.__connection.execute(
-                "UPDATE conversations SET updated_at = unixepoch('now') WHERE id = ?",
-                (conversation_id,),
-            )
-            return int(cursor.lastrowid)
+        return self.__append_role(conversation_id, "status", content)
 
     def append_live_status(self, conversation_id: str, content: str) -> int:
-        with self.__lock, self.__connection:
-            cursor = self.__connection.execute(
-                "INSERT INTO messages (conversation_id, role, content) VALUES (?, 'live', ?)",
-                (conversation_id, content),
-            )
-            return int(cursor.lastrowid)
-
-    def update_status(
-        self, conversation_id: str, message_id: int, content: str
-    ) -> None:
-        with self.__lock, self.__connection:
-            self.__connection.execute(
-                "UPDATE messages SET content = ? WHERE id = ? AND conversation_id = ? AND role = 'status'",
-                (content, message_id, conversation_id),
-            )
+        return self.__append_role(conversation_id, "live", content, touch=False)
 
     def update_live_status(
         self, conversation_id: str, message_id: int, content: str
@@ -316,15 +313,6 @@ class ChatHistory:
                 (message_id, conversation_id),
             )
 
-    def update_tool_activity(
-        self, conversation_id: str, message_id: int, content: str
-    ) -> None:
-        with self.__lock, self.__connection:
-            self.__connection.execute(
-                "UPDATE messages SET content = ? WHERE id = ? AND conversation_id = ? AND role = 'tool'",
-                (content, message_id, conversation_id),
-            )
-
     def update(
         self,
         conversation_id: str,
@@ -340,7 +328,7 @@ class ChatHistory:
                 (title or "New chat", mode or "chat", component, conversation_id),
             )
             if result.rowcount == 0:
-                raise KeyError(conversation_id)
+                raise ConversationNotFound(conversation_id)
         return self.get(conversation_id)
 
     def set_model(self, conversation_id: str, model: str) -> dict[str, Any]:
@@ -351,20 +339,7 @@ class ChatHistory:
                 (model, conversation_id),
             )
             if result.rowcount == 0:
-                raise KeyError(conversation_id)
-        return self.get(conversation_id)
-
-    def set_context(
-        self, conversation_id: str, mode: str, component: str
-    ) -> dict[str, Any]:
-        with self.__lock, self.__connection:
-            result = self.__connection.execute(
-                "UPDATE conversations SET mode = ?, component = ?, updated_at = unixepoch('now') "
-                "WHERE id = ?",
-                (mode, component, conversation_id),
-            )
-            if result.rowcount == 0:
-                raise KeyError(conversation_id)
+                raise ConversationNotFound(conversation_id)
         return self.get(conversation_id)
 
     def delete(self, conversation_id: str) -> None:
@@ -373,7 +348,7 @@ class ChatHistory:
                 "DELETE FROM conversations WHERE id = ?", (conversation_id,)
             )
             if result.rowcount == 0:
-                raise KeyError(conversation_id)
+                raise ConversationNotFound(conversation_id)
             # Foreign keys are not enforced, so remove the messages explicitly.
             self.__connection.execute(
                 "DELETE FROM messages WHERE conversation_id = ?", (conversation_id,)
@@ -387,7 +362,7 @@ class ChatHistory:
                 ).fetchone()
                 is None
             ):
-                raise KeyError(conversation_id)
+                raise ConversationNotFound(conversation_id)
             self.__connection.execute(
                 "DELETE FROM messages WHERE conversation_id = ?", (conversation_id,)
             )
@@ -398,4 +373,5 @@ class ChatHistory:
         return self.get(conversation_id)
 
     def close(self) -> None:
-        self.__connection.close()
+        with self.__lock:
+            self.__connection.close()
