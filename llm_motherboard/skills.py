@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
+import tempfile
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Any
+
+import yaml
 
 from llm_motherboard import db
 from llm_motherboard.components import ComponentError
@@ -78,9 +83,9 @@ class SkillStore:
                 400,
                 "name must be 1-64 letters, numbers, dots, underscores, or hyphens",
             )
-        description = self.__description(request.get("description", ""))
-        instructions = self.__instructions(request.get("instructions"))
-        enabled = self.__enabled(request.get("enabled", True))
+        description = _description(request.get("description", ""))
+        instructions = _instructions(request.get("instructions"))
+        enabled = _enabled(request.get("enabled", True))
         now = time.time()
         try:
             with self.__lock, self.__connection:
@@ -106,19 +111,17 @@ class SkillStore:
         if new_name != current["name"]:
             raise ComponentError(400, "skills cannot be renamed")
         description = (
-            self.__description(request["description"])
+            _description(request["description"])
             if "description" in request
             else current["description"]
         )
         instructions = (
-            self.__instructions(request["instructions"])
+            _instructions(request["instructions"])
             if "instructions" in request
             else current["instructions"]
         )
         enabled = (
-            self.__enabled(request["enabled"])
-            if "enabled" in request
-            else current["enabled"]
+            _enabled(request["enabled"]) if "enabled" in request else current["enabled"]
         )
         with self.__lock, self.__connection:
             self.__connection.execute(
@@ -142,28 +145,187 @@ class SkillStore:
         skill["enabled"] = bool(skill["enabled"])
         return skill
 
-    @staticmethod
-    def __description(value: Any) -> str:
-        if not isinstance(value, str) or len(value) > MAX_DESCRIPTION_CHARS:
+
+class FileSkillStore:
+    """Skills stored as one Markdown file per skill, for version control.
+
+    ``<dir>/<name>.md`` holds YAML front matter (``description``, ``enabled``)
+    followed by the instructions. Files are read on every call, so edits made
+    on disk (or by ``git pull``) apply without a restart. Writes are atomic and
+    world-writable so the host user can edit files the container created.
+    """
+
+    __SUFFIX = ".md"
+
+    def __init__(self, directory: str) -> None:
+        self.__directory = Path(directory)
+        self.__directory.mkdir(parents=True, exist_ok=True)
+        self.__lock = threading.Lock()
+
+    def close(self) -> None:
+        pass
+
+    def list(self) -> list[dict[str, Any]]:
+        with self.__lock:
+            paths = sorted(self.__paths(), key=lambda path: path.stem.lower())
+            return [self.__read(path) for path in paths]
+
+    def enabled(self) -> list[dict[str, Any]]:
+        return [skill for skill in self.list() if skill["enabled"]]
+
+    def get(self, name: str) -> dict[str, Any]:
+        with self.__lock:
+            return self.__read(self.__existing(name))
+
+    def create(self, request: dict[str, Any]) -> dict[str, Any]:
+        name = request.get("name")
+        if not isinstance(name, str) or not NAME_PATTERN.fullmatch(name):
             raise ComponentError(
                 400,
-                f"description must be a string of at most {MAX_DESCRIPTION_CHARS} "
-                "characters",
+                "name must be 1-64 letters, numbers, dots, underscores, or hyphens",
             )
-        return value.strip()
+        description = _description(request.get("description", ""))
+        instructions = _instructions(request.get("instructions"))
+        enabled = _enabled(request.get("enabled", True))
+        with self.__lock:
+            if self.__find(name) is not None:
+                raise ComponentError(409, f"skill {name} already exists")
+            path = self.__directory / f"{name}{self.__SUFFIX}"
+            self.__write(path, description, instructions, enabled)
+            return self.__read(path)
+
+    def update(self, name: str, request: dict[str, Any]) -> dict[str, Any]:
+        with self.__lock:
+            path = self.__existing(name)
+            current = self.__read(path)
+            if request.get("name", current["name"]) != current["name"]:
+                raise ComponentError(400, "skills cannot be renamed")
+            description = (
+                _description(request["description"])
+                if "description" in request
+                else current["description"]
+            )
+            instructions = (
+                _instructions(request["instructions"])
+                if "instructions" in request
+                else current["instructions"]
+            )
+            enabled = (
+                _enabled(request["enabled"])
+                if "enabled" in request
+                else current["enabled"]
+            )
+            self.__write(path, description, instructions, enabled)
+            return self.__read(path)
+
+    def delete(self, name: str) -> None:
+        with self.__lock:
+            self.__existing(name).unlink()
+
+    def import_skill(self, skill: dict[str, Any]) -> None:
+        """Add a skill (from the legacy database) unless a file has its name."""
+        try:
+            self.create(skill)
+        except ComponentError as error:
+            if error.status != 409:
+                raise
+
+    def __paths(self) -> list[Path]:
+        return [
+            path
+            for path in self.__directory.glob(f"*{self.__SUFFIX}")
+            if path.is_file() and NAME_PATTERN.fullmatch(path.stem)
+        ]
+
+    def __find(self, name: str) -> Path | None:
+        lowered = name.lower()
+        return next(
+            (path for path in self.__paths() if path.stem.lower() == lowered), None
+        )
+
+    def __existing(self, name: str) -> Path:
+        path = self.__find(name)
+        if path is None:
+            raise ComponentError(404, f"skill {name} not found")
+        return path
 
     @staticmethod
-    def __instructions(value: Any) -> str:
-        if not isinstance(value, str) or not value.strip():
-            raise ComponentError(400, "instructions must be a non-empty string")
-        if len(value.encode()) > MAX_INSTRUCTIONS_BYTES:
-            raise ComponentError(
-                400, f"instructions must be at most {MAX_INSTRUCTIONS_BYTES} bytes"
-            )
-        return value
+    def __read(path: Path) -> dict[str, Any]:
+        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        meta: Any = {}
+        body = text
+        try:
+            if text.startswith("---\n"):
+                end = text.find("\n---\n", 3)
+                if end == -1:
+                    raise ComponentError(500, "unterminated front matter")
+                try:
+                    meta = yaml.safe_load(text[4:end]) or {}
+                except yaml.YAMLError as error:
+                    raise ComponentError(500, f"invalid front matter: {error}")
+                body = text[end + 5 :]
+            if not isinstance(meta, dict):
+                raise ComponentError(500, "front matter must be a mapping")
+            description = _description(meta.get("description") or "")
+            instructions = _instructions(body.strip("\n"))
+            enabled = _enabled(meta.get("enabled", True))
+        except ComponentError as error:
+            raise ComponentError(500, f"skill file {path.name}: {error}") from error
+        modified = path.stat().st_mtime
+        return {
+            "id": path.stem,
+            "name": path.stem,
+            "description": description,
+            "instructions": instructions,
+            "enabled": enabled,
+            "created_at": modified,
+            "updated_at": modified,
+        }
 
-    @staticmethod
-    def __enabled(value: Any) -> bool:
-        if not isinstance(value, bool):
-            raise ComponentError(400, "enabled must be a boolean")
-        return value
+    def __write(
+        self, path: Path, description: str, instructions: str, enabled: bool
+    ) -> None:
+        meta = yaml.safe_dump(
+            {"description": description, "enabled": enabled},
+            sort_keys=False,
+            allow_unicode=True,
+            width=88,
+        )
+        content = f"---\n{meta}---\n{instructions.strip(chr(10))}\n"
+        descriptor, temporary = tempfile.mkstemp(
+            dir=self.__directory, prefix=".", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+                file.write(content)
+            os.chmod(temporary, 0o666)
+            os.replace(temporary, path)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+
+
+def _description(value: Any) -> str:
+    if not isinstance(value, str) or len(value) > MAX_DESCRIPTION_CHARS:
+        raise ComponentError(
+            400,
+            f"description must be a string of at most {MAX_DESCRIPTION_CHARS} "
+            "characters",
+        )
+    return value.strip()
+
+
+def _instructions(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ComponentError(400, "instructions must be a non-empty string")
+    if len(value.encode()) > MAX_INSTRUCTIONS_BYTES:
+        raise ComponentError(
+            400, f"instructions must be at most {MAX_INSTRUCTIONS_BYTES} bytes"
+        )
+    return value
+
+
+def _enabled(value: Any) -> bool:
+    if not isinstance(value, bool):
+        raise ComponentError(400, "enabled must be a boolean")
+    return value

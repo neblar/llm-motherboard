@@ -239,6 +239,84 @@ class TestSharedSkills:
         finally:
             hub.stop()
 
+    def test_skills_dir_stores_markdown_files(self, tmp_path: Path) -> None:
+        directory = tmp_path / "skills"
+        hub = _start_hub(extra=f'skills:\n  dir: "{directory}"\n')
+        try:
+            status, body = _call(
+                hub,
+                "POST",
+                "/skills",
+                b'{"name":"py-style","description":"Python: hints",'
+                b'"instructions":"Use type hints.\\n"}',
+            )
+            assert status == 201
+            assert json.loads(body)["enabled"] is True
+            path = directory / "py-style.md"
+            assert path.read_text() == (
+                "---\ndescription: 'Python: hints'\nenabled: true\n---\n"
+                "Use type hints.\n"
+            )
+            assert _call(hub, "POST", "/skills", body)[0] == 409
+            assert (
+                _call(
+                    hub,
+                    "POST",
+                    "/skills",
+                    b'{"name":"PY-STYLE",' b'"instructions":"x"}',
+                )[0]
+                == 409
+            )
+            # Files edited on disk apply immediately; front matter is optional.
+            (directory / "plain.md").write_text("Just text.\n")
+            (directory / "off.md").write_text("---\nenabled: false\n---\nOff.\n")
+            (directory / "notes.txt").write_text("ignored")
+            names = [
+                s["name"] for s in json.loads(_call(hub, "GET", "/skills")[1])["skills"]
+            ]
+            assert names == ["off", "plain", "py-style"]
+            assert [s["name"] for s in hub.skills.enabled()] == ["plain", "py-style"]
+            assert hub.skills.get("plain")["instructions"] == "Just text."
+            status, body = _call(hub, "PUT", "/skills/py-style", b'{"enabled":false}')
+            assert (
+                status == 200 and json.loads(body)["instructions"] == "Use type hints."
+            )
+            assert "enabled: false" in path.read_text()
+            (directory / "broken.md").write_text("---\nenabled: [\n---\nx\n")
+            status, body = _call(hub, "GET", "/skills")
+            assert status == 500 and b"broken.md" in body
+            (directory / "broken.md").unlink()
+            assert _call(hub, "DELETE", "/skills/py-style")[0] == 204
+            assert not path.exists()
+            assert _call(hub, "GET", "/skills/../plain")[0] == 404
+        finally:
+            hub.stop()
+
+    def test_skills_dir_moves_database_skills(self, tmp_path: Path) -> None:
+        history = tmp_path / "history.sqlite"
+        directory = tmp_path / "skills"
+        hub = _start_hub(history_path=history)
+        try:
+            hub.skills.create({"name": "old", "instructions": "From DB."})
+            hub.skills.create({"name": "kept", "instructions": "DB copy."})
+        finally:
+            hub.stop()
+        directory.mkdir()
+        (directory / "kept.md").write_text("File copy.\n")
+        extra = f'skills:\n  dir: "{directory}"\n'
+        hub = _start_hub(history_path=history, extra=extra)
+        try:
+            assert hub.skills.get("old")["instructions"] == "From DB."
+            assert hub.skills.get("kept")["instructions"] == "File copy."
+            hub.skills.delete("old")
+        finally:
+            hub.stop()
+        hub = _start_hub(history_path=history, extra=extra)
+        try:
+            assert [s["name"] for s in hub.skills.list()] == ["kept"]
+        finally:
+            hub.stop()
+
     def test_enabled_skills_are_merged_into_dashboard_chat(self) -> None:
         with FakeModelsServer(["test-model"]) as api:
             hub = _start_hub(api.port)

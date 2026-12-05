@@ -286,10 +286,33 @@ told about tools they cannot call. Other MCP clients can use the server too:
 
 ### Skills
 
-Skills are reusable Markdown instructions stored in the motherboard's history
-database and applied to model requests that go through the motherboard. Manage
-them on the dashboard's **Skills** page (`/#/skills`) or via the API (client API
-key required):
+Skills are reusable Markdown instructions applied to model requests that go
+through the motherboard. By default they are stored in the history database.
+Set `skills.dir` to store them as files instead, e.g. a directory bind-mounted
+next to your `compose.yaml` so it can be version-controlled:
+
+```yaml
+skills:
+  dir: "/skills"   # mount ./skills:/skills in compose
+```
+
+Each skill is `<dir>/<name>.md`: optional YAML front matter (`description`,
+`enabled`, default `true`) followed by the instructions. Files are read on every
+request, so edits on disk (or a `git pull`) apply without a restart. Files the
+dashboard writes are world-writable so the host user can edit them. When
+`skills.dir` is set, skills still in the database are moved into it once (an
+existing file with the same name wins).
+
+```markdown
+---
+description: Python style
+enabled: true
+---
+Use type hints.
+```
+
+Manage skills on the dashboard's **Skills** page (`/#/skills`) or via the API
+(client API key required):
 
 | Request | Action |
 | --- | --- |

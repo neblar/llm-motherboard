@@ -46,7 +46,7 @@ from llm_motherboard.integrations import (
     public_config,
 )
 from llm_motherboard.messageboard import MessageBoard, validate_author
-from llm_motherboard.skills import SkillStore
+from llm_motherboard.skills import FileSkillStore, SkillStore
 from llm_motherboard import transcripts
 from llm_motherboard.summaries import SummaryStore, excerpt
 
@@ -569,12 +569,22 @@ class ComponentHub:
         summary_model: str | None = None,
         summary_interval: float = __DEFAULT_SUMMARY_INTERVAL,
         agent_max_concurrent: int = DEFAULT_MAX_CONCURRENT,
+        skills_dir: str | None = None,
     ) -> None:
         self.__port = port
         self.__api_port = api_port
         self.__api_keys = api_keys
         self.history = ChatHistory(history_path)
-        self.skills = SkillStore(history_path)
+        self.skills: SkillStore | FileSkillStore = SkillStore(history_path)
+        if skills_dir is not None:
+            # Skills live as Markdown files; skills left in the database are
+            # moved there (existing files win).
+            legacy = self.skills
+            self.skills = FileSkillStore(skills_dir)
+            for skill in legacy.list():
+                self.skills.import_skill(skill)
+                legacy.delete(skill["name"])
+            legacy.close()
         self.summaries = SummaryStore(history_path)
         self.board = MessageBoard(history_path)
         self.agents = AgentStore(history_path)
@@ -636,6 +646,14 @@ class ComponentHub:
                 f"{cls.__SECTION}.summary-interval must be a non-negative number "
                 "of seconds"
             )
+        skills = config.get("skills") or {}
+        if not isinstance(skills, dict):
+            raise ValueError("skills must be a mapping")
+        skills_dir = skills.get("dir")
+        if skills_dir is not None and (
+            not isinstance(skills_dir, str) or not skills_dir.strip()
+        ):
+            raise ValueError("skills.dir must be a directory path")
         agents = config.get("agents") or {}
         if not isinstance(agents, dict):
             raise ValueError("agents must be a mapping")
@@ -655,6 +673,7 @@ class ComponentHub:
             summary_model.strip() if summary_model else None,
             float(summary_interval),
             max_concurrent,
+            skills_dir,
         )
 
     @property
