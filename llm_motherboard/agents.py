@@ -103,7 +103,8 @@ def parse_agent_request(
     """Validate a ``POST /agents`` body against the connected components.
 
     ``connected`` maps each connected component name to its ``allow`` set
-    (``{"http"}`` / ``{"mcp"}`` for integration components). For an http
+    (``{"http"}`` / ``{"mcp"}`` / ``{"webapp"}`` for integration components;
+    web apps are read-only, so they take no exec grant). For an http
     component an exec grant allows methods other than GET; mcp components
     need only be listed in ``components`` (their tools are the MCP server's
     responsibility), so they take no exec grant. Returns normalized fields;
@@ -148,7 +149,7 @@ def parse_agent_request(
         allow = connected.get(component)
         if allow is None:
             raise ComponentError(400, f"component {component} is not connected")
-        if not {"read", "exec", "http", "mcp"} & allow:
+        if not {"read", "exec", "http", "mcp", "webapp"} & allow:
             raise ComponentError(
                 400, f"component {component} allows neither read nor exec"
             )

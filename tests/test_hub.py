@@ -1609,9 +1609,11 @@ class TestComponentHub:
 
             def __init__(self) -> None:
                 self.commands: list[bytes] = []
+                self.timeouts: list[float | None] = []
 
             def submit(self, job: Any) -> Any:
                 self.commands.append(job.payload)
+                self.timeouts.append(job.timeout)
 
                 class Result:
                     status = 0
@@ -1641,6 +1643,7 @@ class TestComponentHub:
                     [],
                 )
             assert component.commands == [b"date", b"pwd", b"rm -rf build/output"]
+            assert component.timeouts == [None, None, None]
         finally:
             hub.stop()
 
@@ -2422,6 +2425,27 @@ class TestComponentSummaries:
         (project / "src" / "main.py").write_text("print('hi')\n")
         (project / "secret.txt").write_text("do not send\n")
         return project
+
+    def test_components_file_keeps_projects_across_restart(
+        self, tmp_path: Path
+    ) -> None:
+        project = self._project(tmp_path)
+        history = tmp_path / "history.sqlite"
+        hub = _start_hub(history_path=history)
+        connector = FakeConnector(hub, project, "widget")
+        connector.close()
+        hub.stop()
+        assert "widget" in (tmp_path / "components.yaml").read_text()
+
+        hub = _start_hub(history_path=history)
+        try:
+            listed = json.loads(_call(hub, "GET", "/components?disconnected=1")[1])
+            assert [
+                (item["name"], item["root"], item["connected"])
+                for item in listed["components"]
+            ] == [("widget", str(project), False)]
+        finally:
+            hub.stop()
 
     def test_config_parses_summary_keys(self) -> None:
         base = 'access:\n  api-keys:\n    - "k"\ncomponents:\n  port: 0\n'

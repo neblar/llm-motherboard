@@ -1,8 +1,8 @@
 """Hub-managed integration components: HTTP APIs and remote MCP servers.
 
 Unlike shell components (projects connected by ``connect.sh``), integration
-components are defined by the user, persisted in SQLite (sharing the history
-database file), and called directly by the hub. Configured header values are
+components are defined by the user, persisted in the components file, and
+called directly by the hub. Configured header values are
 secrets: they are added server-side to outgoing requests and are never returned
 through the API, the dashboard, or to models.
 """
@@ -14,19 +14,19 @@ import itertools
 import json
 import posixpath
 import re
-import sqlite3
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
-from llm_motherboard import db
+from llm_motherboard.webapp import WEBAPP_TOOL_NAMES, WebAppComponent
+from llm_motherboard.component_config import ComponentConfig
 from llm_motherboard.components import ComponentError
 
-TYPES = ("http", "mcp")
+TYPES = ("http", "mcp", "webapp")
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 NAME_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}")
 HEADER_NAME_PATTERN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}")
@@ -50,7 +50,9 @@ MCP_TOOL_LINE_CHARS = 240
 # After a failed tool-list fetch, reuse the error (instead of waiting out the
 # timeout on every model round) until this many seconds pass or a refresh.
 MCP_FAILURE_BACKOFF_SECONDS = 60.0
-INTEGRATION_TOOLS = frozenset({"http_request", "mcp_call", "mcp_list_tools"})
+INTEGRATION_TOOLS = (
+    frozenset({"http_request", "mcp_call", "mcp_list_tools"}) | WEBAPP_TOOL_NAMES
+)
 _SKIP_SECRET_CHARS = 6
 _SECRET_SEPARATORS = re.compile(r"[\s,;:=]+")
 _AUTH_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9!#$%&'*+.^_`|~-]*\s+(\S.*)$")
@@ -175,6 +177,25 @@ def _validate_methods(value: Any) -> list[str]:
     return [method for method in HTTP_METHODS if method in methods]
 
 
+def validate_browser(request: Any) -> dict[str, Any]:
+    """A browser: its DevTools URL and request timeout."""
+    if not isinstance(request, dict):
+        raise _error(400, "JSON body must be an object")
+    unknown = set(request) - {"url", "timeout"}
+    if unknown:
+        raise _error(400, f"unknown browser fields: {', '.join(sorted(unknown))}")
+    return {
+        "url": _validate_url(request.get("url"), "url", False),
+        "timeout": _validate_timeout(request.get("timeout")),
+    }
+
+
+def validate_name(value: Any, kind: str) -> str:
+    if not isinstance(value, str) or not NAME_PATTERN.fullmatch(value):
+        raise _error(400, f"{kind} name must match [A-Za-z0-9._-]{{1,64}}")
+    return value
+
+
 def _origin(url: str) -> tuple[str, str, int | None]:
     """(scheme, host, port) with default ports normalized."""
     try:
@@ -188,6 +209,103 @@ def _origin(url: str) -> tuple[str, str, int | None]:
     return (scheme, (parts.hostname or "").lower(), port)
 
 
+_WEBAPP_FIELDS = (
+    "browser",
+    "keep_open",
+    "sign_in_path",
+    "sign_in_button",
+    "curl",
+)
+MAX_SIGN_IN_CHARS = 200
+MAX_CURL_HEADERS = 50
+# Default DevTools sniff window for a signed-in request, in seconds.
+DEFAULT_CURL_SECONDS = 15.0
+MAX_CURL_SECONDS = 60.0
+
+
+def _validate_curl(value: Any) -> dict[str, Any] | None:
+    """A capture request: the page to load, the API path to match, headers to
+    keep in the saved curl, a sniff window, and an optional CA cert file."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise _error(400, "curl must be an object")
+    unknown = set(value) - {"page", "path", "headers", "seconds", "cacert"}
+    if unknown:
+        raise _error(400, f"unknown curl fields: {', '.join(sorted(unknown))}")
+    headers = value.get("headers")
+    if (
+        not isinstance(headers, list)
+        or not headers
+        or len(headers) > MAX_CURL_HEADERS
+        or not all(isinstance(name, str) and name.strip() for name in headers)
+    ):
+        raise _error(400, f"curl.headers must be 1 to {MAX_CURL_HEADERS} header names")
+    seconds = value.get("seconds", DEFAULT_CURL_SECONDS)
+    if (
+        not isinstance(seconds, (int, float))
+        or isinstance(seconds, bool)
+        or not 0 < seconds <= MAX_CURL_SECONDS
+    ):
+        raise _error(
+            400, f"curl.seconds must be above 0 and at most {MAX_CURL_SECONDS}"
+        )
+    cacert = _validate_optional_text(value.get("cacert"), "curl.cacert")
+    return {
+        "page": _validate_optional_text(value.get("page"), "curl.page") or "/",
+        "path": _validate_required_text(value.get("path"), "curl.path"),
+        "headers": [name.strip() for name in headers],
+        "seconds": float(seconds),
+        "cacert": cacert,
+    }
+
+
+def _validate_required_text(value: Any, field_name: str) -> str:
+    text = _validate_optional_text(value, field_name)
+    if text is None:
+        raise _error(400, f"{field_name} is required")
+    return text
+
+
+def _validate_optional_text(value: Any, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or len(value) > MAX_SIGN_IN_CHARS
+    ):
+        raise _error(400, f"{field_name} must be 1 to {MAX_SIGN_IN_CHARS} characters")
+    return value.strip()
+
+
+def _validate_webapp(
+    request: dict[str, Any], pick: Callable[[str], Any]
+) -> dict[str, Any]:
+    for field in ("headers", "timeout"):
+        if field in request:
+            raise _error(400, f"webapp components do not take {field}")
+    keep_open = pick("keep_open")
+    if not isinstance(keep_open, bool | None):
+        raise _error(400, "keep_open must be true or false")
+    sign_in_path = _validate_optional_text(pick("sign_in_path"), "sign_in_path")
+    sign_in_button = _validate_optional_text(pick("sign_in_button"), "sign_in_button")
+    if sign_in_path is not None and not sign_in_path.startswith("/"):
+        raise _error(400, "sign_in_path must start with /")
+    if sign_in_button is not None and sign_in_path is None:
+        raise _error(400, "sign_in_button needs sign_in_path")
+    if sign_in_path is not None and not keep_open:
+        raise _error(400, "sign_in_path needs keep_open")
+    return {
+        "url": _validate_url(pick("url"), "url", False),
+        "browser": validate_name(pick("browser"), "browser"),
+        "keep_open": bool(keep_open),
+        "sign_in_path": sign_in_path,
+        "sign_in_button": sign_in_button,
+        "curl": _validate_curl(pick("curl")),
+    }
+
+
 def validate_config(
     request: dict[str, Any], existing: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -195,12 +313,10 @@ def validate_config(
     if not isinstance(request, dict):
         raise _error(400, "JSON body must be an object")
     if existing is None:
-        name = request.get("name")
-        if not isinstance(name, str) or not NAME_PATTERN.fullmatch(name):
-            raise _error(400, "component name must match [A-Za-z0-9._-]{1,64}")
+        name = validate_name(request.get("name"), "component")
         kind = request.get("type")
         if kind not in TYPES:
-            raise _error(400, "type must be http or mcp")
+            raise _error(400, "type must be http, mcp or webapp")
         current: dict[str, Any] = {}
     else:
         name, kind, current = existing["name"], existing["type"], existing
@@ -216,8 +332,15 @@ def validate_config(
         "name": name,
         "type": kind,
         "description": _validate_description(pick("description")),
-        "timeout": _validate_timeout(pick("timeout")),
     }
+    if kind != "http" and "allow_methods" in request:
+        raise _error(400, "allow_methods applies only to http components")
+    if kind == "webapp":
+        return config | _validate_webapp(request, pick)
+    for field in _WEBAPP_FIELDS:
+        if field in request:
+            raise _error(400, f"{field} applies only to webapp components")
+    config["timeout"] = _validate_timeout(pick("timeout"))
     if kind == "http":
         if "url" in request and "base_url" not in request:
             raise _error(400, "http components use base_url, not url")
@@ -227,8 +350,6 @@ def validate_config(
     else:
         if "base_url" in request and "url" not in request:
             raise _error(400, "mcp components use url, not base_url")
-        if "allow_methods" in request:
-            raise _error(400, "allow_methods applies only to http components")
         url_key = "url"
         config["url"] = _validate_url(pick("url"), "url", True)
     # Stored secrets stay bound to the origin they were entered for: moving the
@@ -268,94 +389,74 @@ def public_config(config: dict[str, Any]) -> dict[str, Any]:
 
 
 class IntegrationStore:
-    """Thread-safe SQLite storage for integration components."""
+    """Integration components, kept in the components file's ``integrations``
+    section (name -> config, including secret header values)."""
 
-    def __init__(self, path: str = ":memory:") -> None:
-        self.__connection = db.connect(path)
-        self.__lock = threading.Lock()
-        with self.__connection:
-            self.__connection.execute("""
-                CREATE TABLE IF NOT EXISTS integration_components (
-                    name TEXT PRIMARY KEY,
-                    type TEXT NOT NULL,
-                    config TEXT NOT NULL,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL
-                )
-                """)
+    def __init__(self, config: ComponentConfig) -> None:
+        """Validate the stored entries and fill in defaults for hand-edited ones."""
+        self.__config = config
+        stored = config.section("integrations")
+        normalized = {
+            name: self.__normalize(name, entry) for name, entry in stored.items()
+        }
+        if normalized != stored:
+            config.update("integrations", lambda section: section.update(normalized))
 
-    def close(self) -> None:
-        with self.__lock:
-            self.__connection.close()
+    @staticmethod
+    def __normalize(name: str, entry: dict[str, Any]) -> dict[str, Any]:
+        try:
+            config = validate_config({**entry, "name": name})
+        except ComponentError as error:
+            raise ValueError(f"integrations.{name}: {error}") from error
+        del config["name"]
+        created_at = entry.get("created_at", time.time())
+        config["created_at"] = created_at
+        config["updated_at"] = entry.get("updated_at", created_at)
+        return config
 
     def exists(self, name: str) -> bool:
-        with self.__lock:
-            row = self.__connection.execute(
-                "SELECT 1 FROM integration_components WHERE name = ?", (name,)
-            ).fetchone()
-        return row is not None
+        return name in self.__config.section("integrations")
 
     def list(self) -> list[dict[str, Any]]:
         """Every integration including secrets (internal use only)."""
-        with self.__lock:
-            rows = self.__connection.execute(
-                "SELECT config, created_at, updated_at FROM integration_components "
-                "ORDER BY name"
-            ).fetchall()
-        return [self.__config(row) for row in rows]
+        section = self.__config.section("integrations")
+        return [{"name": name, **section[name]} for name in sorted(section)]
 
     def get(self, name: str) -> dict[str, Any]:
-        with self.__lock:
-            row = self.__connection.execute(
-                "SELECT config, created_at, updated_at FROM integration_components "
-                "WHERE name = ?",
-                (name,),
-            ).fetchone()
-        if row is None:
+        entry = self.__config.section("integrations").get(name)
+        if entry is None:
             raise _error(404, f"integration component {name} not found")
-        return self.__config(row)
+        return {"name": name, **entry}
 
     def create(self, request: dict[str, Any]) -> dict[str, Any]:
         config = validate_config(request)
+        name = config.pop("name")
         now = time.time()
-        try:
-            with self.__lock, self.__connection:
-                self.__connection.execute(
-                    "INSERT INTO integration_components "
-                    "(name, type, config, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (config["name"], config["type"], json.dumps(config), now, now),
-                )
-        except sqlite3.IntegrityError as error:
-            raise _error(
-                409, f"integration component {config['name']} already exists"
-            ) from error
-        return self.get(config["name"])
+
+        def change(section: dict[str, Any]) -> None:
+            if name in section:
+                raise _error(409, f"integration component {name} already exists")
+            section[name] = {**config, "created_at": now, "updated_at": now}
+
+        self.__config.update("integrations", change)
+        return self.get(name)
 
     def update(self, name: str, request: dict[str, Any]) -> dict[str, Any]:
-        config = validate_config(request, self.get(name))
-        with self.__lock, self.__connection:
-            self.__connection.execute(
-                "UPDATE integration_components SET config = ?, updated_at = ? "
-                "WHERE name = ?",
-                (json.dumps(config), time.time(), name),
-            )
+        existing = self.get(name)
+        config = validate_config(request, existing)
+        del config["name"]
+        config.update(created_at=existing["created_at"], updated_at=time.time())
+        self.__config.update(
+            "integrations", lambda section: section.update({name: config})
+        )
         return self.get(name)
 
     def delete(self, name: str) -> None:
-        with self.__lock, self.__connection:
-            deleted = self.__connection.execute(
-                "DELETE FROM integration_components WHERE name = ?", (name,)
-            ).rowcount
-        if not deleted:
-            raise _error(404, f"integration component {name} not found")
+        def change(section: dict[str, Any]) -> None:
+            if section.pop(name, None) is None:
+                raise _error(404, f"integration component {name} not found")
 
-    @staticmethod
-    def __config(row: sqlite3.Row) -> dict[str, Any]:
-        config = json.loads(row["config"])
-        config["created_at"] = row["created_at"]
-        config["updated_at"] = row["updated_at"]
-        return config
+        self.__config.update("integrations", change)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -1087,6 +1188,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
 ]
+
+
+Client = HttpComponent | McpComponent | WebAppComponent
 
 
 def make_client(config: dict[str, Any]) -> HttpComponent | McpComponent:

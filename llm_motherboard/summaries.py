@@ -8,12 +8,11 @@ fingerprint, after jobs that may change it, or when explicitly requested.
 from __future__ import annotations
 
 import re
-import sqlite3
 import threading
 import time
 from typing import Any
 
-from llm_motherboard import db
+from llm_motherboard.component_config import ComponentConfig
 
 MAX_SUMMARY_BYTES = 8 * 1024
 MAX_HEADLINE_CHARS = 200
@@ -54,85 +53,45 @@ def excerpt(summary: str, limit: int = MAX_EXCERPT_CHARS) -> str:
 
 
 class SummaryStore:
-    """Thread-safe SQLite storage for component summaries.
+    """Component summaries, kept in the components file's ``summaries`` section.
 
-    Shares the history database file (WAL) or runs standalone with ":memory:".
+    The chosen summary model is ``settings.summary-model`` in the same file.
     """
 
-    __COLUMNS = (
-        "name, summary, fingerprint, dirty, dirty_reason, model, generated_at, "
-        "updated_at, error, error_at"
-    )
-
-    def __init__(self, path: str = ":memory:") -> None:
-        self.__connection = db.connect(path)
+    def __init__(self, config: ComponentConfig) -> None:
+        self.__config = config
         self.__lock = threading.Lock()
         # Per component: (number of dirty marks so far, latest reason). A
         # generation remembers the count when it starts; marks made while it
         # runs keep the saved summary dirty.
         self.__marks: dict[str, tuple[int, str]] = {}
-        with self.__connection:
-            self.__connection.execute("""
-                CREATE TABLE IF NOT EXISTS component_summaries (
-                    name TEXT PRIMARY KEY,
-                    summary TEXT NOT NULL DEFAULT '',
-                    fingerprint TEXT NOT NULL DEFAULT '',
-                    dirty INTEGER NOT NULL DEFAULT 0,
-                    dirty_reason TEXT NOT NULL DEFAULT '',
-                    model TEXT NOT NULL DEFAULT '',
-                    generated_at REAL,
-                    updated_at REAL NOT NULL,
-                    error TEXT NOT NULL DEFAULT '',
-                    error_at REAL
-                )
-                """)
-            self.__connection.execute("""
-                CREATE TABLE IF NOT EXISTS summary_settings (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                )
-                """)
-
-    def close(self) -> None:
-        with self.__lock:
-            self.__connection.close()
 
     def model(self) -> str | None:
         """The summary model chosen on the dashboard, if any."""
-        with self.__lock:
-            row = self.__connection.execute(
-                "SELECT value FROM summary_settings WHERE key = 'model'"
-            ).fetchone()
-        return row[0] if row else None
+        return self.__config.section("settings").get("summary-model")
 
     def set_model(self, model: str | None) -> None:
         """Choose the summary model; ``None`` clears the choice."""
-        with self.__lock, self.__connection:
+
+        def change(settings: dict[str, Any]) -> None:
             if model is None:
-                self.__connection.execute(
-                    "DELETE FROM summary_settings WHERE key = 'model'"
-                )
+                settings.pop("summary-model", None)
             else:
-                self.__connection.execute(
-                    "INSERT INTO summary_settings (key, value) VALUES ('model', ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (model,),
-                )
+                settings["summary-model"] = model
+
+        self.__config.update("settings", change)
 
     def get(self, name: str) -> dict[str, Any] | None:
-        with self.__lock:
-            row = self.__connection.execute(
-                f"SELECT {self.__COLUMNS} FROM component_summaries WHERE name = ?",
-                (name,),
-            ).fetchone()
-        return None if row is None else self.__summary(row)
+        entry = self.__config.section("summaries").get(name)
+        return None if entry is None else self.__summary(name, entry)
 
     def list(self) -> list[dict[str, Any]]:
-        with self.__lock:
-            rows = self.__connection.execute(
-                f"SELECT {self.__COLUMNS} FROM component_summaries ORDER BY name"
-            ).fetchall()
-        return [self.__summary(row) for row in rows]
+        section = self.__config.section("summaries")
+        return [self.__summary(name, section[name]) for name in sorted(section)]
+
+    def delete(self, name: str) -> None:
+        """Forget a component's summary, if any."""
+        self.__config.update("summaries", lambda section: section.pop(name, None))
 
     def begin_generation(self, name: str) -> int:
         """A token for ``save``: dirty marks made after this call survive it."""
@@ -140,9 +99,9 @@ class SummaryStore:
             return self.__marks.get(name, (0, ""))[0]
 
     def __note_mark(self, name: str, reason: str) -> None:
-        # Caller holds self.__lock.
-        count = self.__marks.get(name, (0, ""))[0]
-        self.__marks[name] = (count + 1, reason)
+        with self.__lock:
+            count = self.__marks.get(name, (0, ""))[0]
+            self.__marks[name] = (count + 1, reason)
 
     def save(
         self,
@@ -158,63 +117,51 @@ class SummaryStore:
         component was marked dirty while the summary was being generated.
         """
         now = time.time()
-        with self.__lock, self.__connection:
-            dirty, reason = 0, ""
-            marks = self.__marks.get(name, (0, ""))
-            if generation is not None and marks[0] != generation:
-                dirty, reason = 1, marks[1]
-            self.__connection.execute(
-                f"INSERT INTO component_summaries ({self.__COLUMNS}) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', NULL) "
-                "ON CONFLICT(name) DO UPDATE SET summary = excluded.summary, "
-                "fingerprint = excluded.fingerprint, dirty = excluded.dirty, "
-                "dirty_reason = excluded.dirty_reason, "
-                "model = excluded.model, generated_at = excluded.generated_at, "
-                "updated_at = excluded.updated_at, error = '', error_at = NULL",
-                (
-                    name,
-                    cap_summary(summary),
-                    fingerprint[:MAX_FINGERPRINT_CHARS],
-                    dirty,
-                    reason,
-                    model,
-                    now,
-                    now,
-                ),
-            )
+        with self.__lock:
+            count, reason = self.__marks.get(name, (0, ""))
+        dirty = generation is not None and count != generation
+        entry = {
+            "summary": cap_summary(summary),
+            "fingerprint": fingerprint[:MAX_FINGERPRINT_CHARS],
+            "dirty": dirty,
+            "dirty_reason": reason if dirty else "",
+            "model": model,
+            "generated_at": now,
+            "updated_at": now,
+            "error": "",
+            "error_at": None,
+        }
+        self.__config.update("summaries", lambda section: section.update({name: entry}))
 
     def record_error(self, name: str, error: str) -> None:
         """Remember a failed generation; any previous summary is kept."""
         now = time.time()
-        with self.__lock, self.__connection:
-            self.__connection.execute(
-                "INSERT INTO component_summaries (name, updated_at, error, error_at) "
-                "VALUES (?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET "
-                "updated_at = excluded.updated_at, error = excluded.error, "
-                "error_at = excluded.error_at",
-                (name, now, error[:MAX_ERROR_CHARS] or "unknown error", now),
+
+        def change(section: dict[str, Any]) -> None:
+            entry = section.setdefault(name, self.__empty(now))
+            entry.update(
+                updated_at=now,
+                error=error[:MAX_ERROR_CHARS] or "unknown error",
+                error_at=now,
             )
+
+        self.__config.update("summaries", change)
 
     def mark_dirty(self, name: str, reason: str = "") -> bool:
         """Flag an existing summary as stale. Cheap no-op if already dirty.
 
         Returns True when a stored summary exists (dirty now or already).
         """
-        with self.__lock, self.__connection:
-            self.__note_mark(name, reason)
-            updated = self.__connection.execute(
-                "UPDATE component_summaries SET dirty = 1, dirty_reason = ?, "
-                "updated_at = ? WHERE name = ? AND dirty = 0",
-                (reason, time.time(), name),
-            ).rowcount
-            if updated:
-                return True
-            return (
-                self.__connection.execute(
-                    "SELECT 1 FROM component_summaries WHERE name = ?", (name,)
-                ).fetchone()
-                is not None
+        self.__note_mark(name, reason)
+        entry = self.__config.section("summaries").get(name)
+        if entry is None:
+            return False
+        if not entry["dirty"]:
+            change = {"dirty": True, "dirty_reason": reason, "updated_at": time.time()}
+            self.__config.update(
+                "summaries", lambda section: section[name].update(change)
             )
+        return True
 
     def observe_fingerprint(self, name: str, fingerprint: str) -> bool:
         """Mark the summary dirty if it was generated for different content.
@@ -226,28 +173,41 @@ class SummaryStore:
         fingerprint = fingerprint[:MAX_FINGERPRINT_CHARS]
         if not fingerprint:
             return False
-        with self.__lock, self.__connection:
-            # A new fingerprint is reported: any summary being generated now may
-            # describe the old content.
-            self.__note_mark(name, "content changed")
-            self.__connection.execute(
-                "UPDATE component_summaries SET fingerprint = ? "
-                "WHERE name = ? AND fingerprint = '' AND generated_at IS NOT NULL",
-                (fingerprint, name),
-            )
-            return bool(
-                self.__connection.execute(
-                    "UPDATE component_summaries SET dirty = 1, "
-                    "dirty_reason = 'content changed', updated_at = ? "
-                    "WHERE name = ? AND dirty = 0 AND fingerprint != '' "
-                    "AND fingerprint != ?",
-                    (time.time(), name, fingerprint),
-                ).rowcount
-            )
+        # A new fingerprint is reported: any summary being generated now may
+        # describe the old content.
+        self.__note_mark(name, "content changed")
+        entry = self.__config.section("summaries").get(name)
+        if entry is None:
+            return False
+        if not entry["fingerprint"]:
+            if entry["generated_at"] is None:
+                return False
+            change = {"fingerprint": fingerprint}
+        elif not entry["dirty"] and entry["fingerprint"] != fingerprint:
+            change = {
+                "dirty": True,
+                "dirty_reason": "content changed",
+                "updated_at": time.time(),
+            }
+        else:
+            return False
+        self.__config.update("summaries", lambda section: section[name].update(change))
+        return "dirty" in change
 
     @staticmethod
-    def __summary(row: sqlite3.Row) -> dict[str, Any]:
-        item = dict(row)
-        item["dirty"] = bool(item["dirty"])
-        item["headline"] = headline(item["summary"])
-        return item
+    def __empty(now: float) -> dict[str, Any]:
+        return {
+            "summary": "",
+            "fingerprint": "",
+            "dirty": False,
+            "dirty_reason": "",
+            "model": "",
+            "generated_at": None,
+            "updated_at": now,
+            "error": "",
+            "error_at": None,
+        }
+
+    @staticmethod
+    def __summary(name: str, entry: dict[str, Any]) -> dict[str, Any]:
+        return {"name": name, **entry, "headline": headline(entry["summary"])}

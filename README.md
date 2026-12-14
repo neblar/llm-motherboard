@@ -15,7 +15,47 @@ Enable the component hub in the config:
 ```yaml
 components:
   port: 8319
+  file: /data/components/components.yaml  # optional; see below
 ```
+
+Every component lives in one YAML file that you can mount, back up, or keep in
+version control: connected projects, HTTP/MCP/web app integrations (with their
+header secrets), the browsers web apps use, summaries, and the chosen summary
+model.
+
+For the FRD deployment, this is visible on the host at
+[`examples/frd/data/components.yaml`](examples/frd/data/components.yaml), mounted
+into the container at `/data/components.yaml`. The SQLite database is at
+`examples/frd/data/chat-history.sqlite`, mounted at `/data/chat-history.sqlite`.
+This is the persistent folder for the app: chats, integrations, auth state,
+component definitions and backups all live under `examples/frd/data/`. The default is
+`components.yaml` next to `history.path`; with no history file, components are
+in memory only. The hub saves the file on every change and validates it at
+startup (an invalid file stops the hub). Edits take effect on restart. It is
+replaced atomically, so in Docker mount its directory, not the file. Data that
+earlier versions kept in the history database moves into it on first start.
+
+```yaml
+projects:
+  frd-tool: {root: /home/workspace, allow: [exec, read], connected_at: 1765000000.0, disconnected_at: null}
+integrations:
+  datadog:
+    type: http
+    base_url: https://api.datadoghq.com/api/v1/
+    headers: {DD-API-KEY: "..."}
+  datadog-ui:
+    type: webapp
+    url: https://example.datadoghq.com/
+    browser: chrome
+browsers:
+  chrome: {url: "http://127.0.0.1:9222", timeout: 30}
+summaries:
+  frd-tool: {summary: "...", model: claude-sonnet, ...}
+settings:
+  summary-model: claude-sonnet
+```
+
+The file contains secrets and is written owner-only (`0600`).
 
 Open `http://localhost:8319/` for the Motherboard dashboard and sign in with a
 client API key. Its shared navigation currently includes **Overview**
@@ -44,15 +84,60 @@ before copying its connection command.
 
 ### Component types
 
-There are three kinds of component; they share one name namespace (creating
+There are four kinds of component; they share one name namespace (creating
 one with a name another kind already uses returns `409`) and all appear in
 `GET /components` with a `type` field:
 
 | Type | What it is | How it is added | Model tools |
 | --- | --- | --- | --- |
-| `shell` | A project directory | Connects out with `connect.sh`; gone when it disconnects | `list_files`, `read_file`, `component_exec` |
-| `http` | An HTTP/REST API | Defined on the hub; persists in SQLite | `http_request` |
-| `mcp` | A remote MCP server (Streamable HTTP) | Defined on the hub; persists in SQLite | `mcp_call`, `mcp_list_tools` |
+| `shell` | A project directory | Connects out with `connect.sh`; listed as disconnected when it goes away, until forgotten | `list_files`, `read_file`, `component_exec` |
+| `http` | An HTTP/REST API | Defined on the hub | `http_request` |
+| `mcp` | A remote MCP server (Streamable HTTP) | Defined on the hub | `mcp_call`, `mcp_list_tools` |
+| `webapp` | One web app (e.g. Datadog), read-only, through a browser signed in to it | Defined on the hub | `webapp_tabs`, `webapp_read`, `webapp_open` |
+
+A web app owns its configuration: URL, description, named browser and
+`keep_open`. Models see only that app's tabs (same origin as its URL), read
+their text, and open pages by path relative to the URL. With `keep_open: true`
+the hub checks every minute and opens the app's URL if no tab is on the app;
+closing its last tab reopens it, so turn the option off to close it for good.
+
+To stay signed in, set `sign_in_path` (e.g. `/account/login`): a tab on that
+path counts as signed out. With `sign_in_button` (its exact label, e.g.
+`Log in with SAML`) the hub clicks that one button so company single sign-on
+can finish. It clicks once per sign-out and never types; if sign-in stalls at
+a password or MFA prompt, or the button is missing, it posts once to the
+`web-apps` board channel and shows the status on the dashboard until you sign
+in. Clicking is the only action the hub takes in the browser, and models
+cannot trigger it.
+
+A `curl` block turns on a proxy at `/webapps/<name>/<path>`: any method,
+headers and body sent there go to the app's URL as the signed-in user, and the
+response comes back unchanged. The block says which browser request to copy the
+session from: `page` (a path to load), `path` (an API path the page calls),
+`headers` (names to copy, e.g. `cookie`), and optional `cacert`. The hub opens
+the page, copies those headers from the first matching request, keeps them in
+memory, replaces any sent with the same names, and copies them again once when
+the app answers 401 or 403. `Set-Cookie` is not relayed, so callers never see
+the session. Copying from a live request, not the browser's cookie store, is
+needed because some apps (e.g. Splunk) also check headers and cookies only that
+request carries.
+
+The proxy takes a client API key or a connected component's token; component
+shell commands get these as `MOTHERBOARD_URL` and `MOTHERBOARD_TOKEN`:
+
+```sh
+curl -X POST "$MOTHERBOARD_URL/webapps/splunk/en-GB/splunkd/__raw/services/search/jobs/export" \
+  -H "Authorization: Bearer $MOTHERBOARD_TOKEN" -d search='search index=main | head 5' -d output_mode=json
+```
+
+Remove the `curl` block to turn the proxy off for an app.
+
+Browsers are defined once under `browsers` (Chrome's DevTools URL,
+started with `--remote-debugging-port=9222`, plus a timeout) and shared by web
+apps; models never see them, and one in use cannot be deleted. The hub must
+reach the DevTools port (e.g. with host networking). That port controls the
+whole browser, so never expose it beyond the host; a dedicated Chrome profile
+keeps other sessions out of reach.
 
 The Components page has one tab per type: **Projects** (`shell`, with the
 install command, summary model and connected projects), **HTTP APIs** (`http`,
@@ -102,13 +187,15 @@ for 60 s) and tells the model to call `mcp_list_tools` for that turn; `mcp_list_
 result's content flattened to text (images and resources as `[image …]` /
 `[resource uri]`, capped at 20 KB) with `isError`.
 
-**Briefings.** Integration components are never summarized; their description
-(plus the MCP tool list) is what models see.
+**Briefings.** HTTP and MCP components are never summarized; their description
+(plus the MCP tool list) is what models see. Web apps get a capabilities summary
+(see [Component summaries](#component-summaries)), falling back to the
+description until one exists.
 
 **Security notes.**
 
-- Header values (API keys, tokens) are stored in the hub database, which is
-  already sensitive, and are added server-side to every request. They are never
+- Header values (API keys, tokens) are stored in the components file, and are
+  added server-side to every request. They are never
   returned by the API, shown in the dashboard, or sent to models; a server
   echoing one back has it replaced with `***`. Model-supplied headers cannot
   override configured ones.
@@ -173,7 +260,7 @@ Connected components are controlled with the client API key:
 | Request | Action |
 | --- | --- |
 | `GET /components` | List connected components |
-| `POST /components/<name>/exec` with `{"command": "...", "timeout": 120}` | Run a shell command in the project root; returns `exit_code` and `output` |
+| `POST /components/<name>/exec` with `{"command": "...", "timeout"?: 120}` | Run a shell command in the project root; returns `exit_code` and `output`. Without `timeout` it runs until it finishes |
 | `GET /components/<name>/files?path=<path>` | Read a file (relative to the project root, or absolute) |
 | `PUT /components/<name>/files?path=<path>` | Write the request body to a file |
 | `DELETE /components/<name>` | Disconnect the component |
@@ -190,6 +277,14 @@ KB of README, `pyproject.toml`, `package.json`, `Cargo.toml`, `go.mod`,
 `Makefile`, `Dockerfile`, `compose.yaml` when present), so the component must
 allow `read`. Skills are not applied to summary generation.
 
+Web apps are summarized from a survey of their start page (the `curl` block's
+`page`, else the app URL): the hub opens it in the browser for 10 seconds, notes
+the app's own API requests as method and path (query values dropped, headers
+never kept), reads the page text, and closes the tab. The summary lists what a
+model can find there and, for proxied apps, the useful endpoints. Editing the
+web app marks its summary stale, and deleting it removes the summary. Web app
+summaries appear in the web app table and in the chat prompt.
+
 Dashboard chat includes each connected component's summary excerpt in its system
 prompt, and the Components page shows the summary, a **Stale** badge, when and
 with which model it was generated, the last error, and a **Regenerate** button.
@@ -203,9 +298,9 @@ A summary becomes stale (`dirty`) when:
 - anyone calls `POST /components/<name>/summary/dirty`.
 
 Automatic summaries are **off by default**, because generating one sends project
-files (README, manifests, file listing) to a model. Enable them by setting
+files (README, manifests, file listing) or web app page text to a model. Enable them by setting
 `summary-interval` (e.g. `summary-interval: 300`); then a background scheduler
-regenerates missing or stale summaries of connected components one at a time,
+regenerates missing or stale summaries of connected components and web apps one at a time,
 using the first configured client API key. `POST /components/<name>/summary`
 works either way. Changes reported while a summary is being generated keep it
 stale, so it is regenerated on the next run. A component
@@ -226,7 +321,7 @@ keeps the previous summary and records the error.
 
 The summary model is chosen in this order: the `model` sent with
 `POST /components/<name>/summary`, the **Summary model** selected on the
-dashboard's Components page (stored in the history database), the
+dashboard's Components page (stored in the components file), the
 `summary-model` config key, and finally the first gateway model in sorted order.
 
 ```yaml

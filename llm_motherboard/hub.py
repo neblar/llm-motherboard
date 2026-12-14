@@ -1,5 +1,6 @@
 import base64
 import http.client
+import itertools
 import json
 import os
 import secrets
@@ -10,11 +11,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -30,6 +32,7 @@ from llm_motherboard.agents import (
     new_run_id,
     parse_agent_request,
 )
+from llm_motherboard.component_config import ComponentConfig, import_database
 from llm_motherboard.components import ComponentError, ComponentRegistry, Job
 from llm_motherboard.history import ChatHistory, ConversationNotFound
 from llm_motherboard.integrations import (
@@ -37,6 +40,7 @@ from llm_motherboard.integrations import (
     INTEGRATION_TOOLS,
     MCP_PROTOCOL_VERSION,
     MCP_TOOLS,
+    Client,
     HttpComponent,
     IntegrationStore,
     McpComponent,
@@ -44,6 +48,16 @@ from llm_motherboard.integrations import (
     http_request_tool,
     make_client,
     public_config,
+    validate_browser,
+    validate_name,
+)
+from llm_motherboard.webapp import (
+    WEBAPP_TOOL_NAMES,
+    WEBAPP_TOOLS,
+    Browser,
+    BrowserStore,
+    SessionCheck,
+    WebAppComponent,
 )
 from llm_motherboard.messageboard import MessageBoard, validate_author
 from llm_motherboard.skills import FileSkillStore, SkillStore
@@ -505,11 +519,9 @@ class ComponentHub:
     __DEFAULT_API_PORT = 8317
     __POLL_SECONDS = 25.0
     __STALE_AFTER_SECONDS = 90.0
-    __DEFAULT_TIMEOUT_SECONDS = 120.0
     __MAX_TIMEOUT_SECONDS = 3600.0
     __PAIRING_SECONDS = 120
     __MAX_PARALLEL_TOOLS = 8
-    __CHAT_MAX_ROUNDS = 5
     __HISTORY_TOOL_CHARS = 2000
     __METRICS_WINDOW = 50
     __PROXY_TIMEOUT_SECONDS = 600.0
@@ -524,6 +536,9 @@ class ComponentHub:
     )
     # Automatic summaries send project files to a model, so they are opt-in.
     __DEFAULT_SUMMARY_INTERVAL = 0.0
+    # How often keep_open web apps are checked for a missing or signed-out tab.
+    __KEEP_OPEN_SECONDS = 60.0
+    __WEB_APPS_CHANNEL = "web-apps"
     __SUMMARY_RETRY_SECONDS = 900.0
     __SUMMARY_FILE_BYTES = 4096
     __SUMMARY_LISTING_BYTES = 6000
@@ -559,6 +574,20 @@ class ComponentHub:
         "### Entry points\n- key files and commands to build, test, and run it\n\n"
         "### Caveats\n- limitations, required setup, or permission constraints"
     )
+    __WEBAPP_SUMMARY_PROMPT = (
+        "You summarise web apps that are connected to LLM Motherboard, so that "
+        "other AI models and agents know what they can look up or do in each "
+        "app. You are given the text of the app's start page and the API "
+        "requests that page makes. Base every statement only on that; write "
+        "'unknown' instead of guessing. Be concise (under 350 words) and use "
+        "exactly this Markdown structure:\n\n"
+        "<one plain sentence saying what the app is for - no heading or bullet>"
+        "\n\n### Capabilities\n- what a model or agent could find or do in "
+        "this app\n\n"
+        "### API endpoints\n- useful requests seen (method and path), with what "
+        "each appears to return; only if the app is proxied\n\n"
+        "### Caveats\n- limitations, sign-in needs, or areas not seen"
+    )
 
     def __init__(
         self,
@@ -570,6 +599,7 @@ class ComponentHub:
         summary_interval: float = __DEFAULT_SUMMARY_INTERVAL,
         agent_max_concurrent: int = DEFAULT_MAX_CONCURRENT,
         skills_dir: str | None = None,
+        components_file: str | None = None,
     ) -> None:
         self.__port = port
         self.__api_port = api_port
@@ -585,12 +615,18 @@ class ComponentHub:
                 self.skills.import_skill(skill)
                 legacy.delete(skill["name"])
             legacy.close()
-        self.summaries = SummaryStore(history_path)
+        self.component_config = ComponentConfig(components_file)
+        if history_path != ":memory:":
+            import_database(self.component_config, history_path)
+        self.summaries = SummaryStore(self.component_config)
         self.board = MessageBoard(history_path)
         self.agents = AgentStore(history_path)
-        self.integrations = IntegrationStore(history_path)
-        self.__clients: dict[str, HttpComponent | McpComponent] = {}
+        self.integrations = IntegrationStore(self.component_config)
+        self.browsers = BrowserStore(self.component_config)
+        self.__clients: dict[str, Client] = {}
         self.__clients_lock = threading.Lock()
+        # Web app request headers captured from the browser, by app name.
+        self.__webapp_sessions: dict[str, dict[str, str]] = {}
         self.agent_runner = AgentRunner(
             self.agents, self.board, self.__execute_agent, agent_max_concurrent
         )
@@ -601,12 +637,16 @@ class ComponentHub:
         self.__summary_stop = threading.Event()
         self.__summary_tick_lock = threading.Lock()
         self.__summary_thread: threading.Thread | None = None
+        self.__keep_open_stop = threading.Event()
+        self.__keep_open_thread: threading.Thread | None = None
+        self.__sessions: dict[str, SessionCheck] = {}
+        self.__sessions_lock = threading.Lock()
         self.__pairings: dict[str, dict[str, Any]] = {}
         self.__pairing_lock = threading.Lock()
         self.__chat_samples: deque[dict[str, Any]] = deque(maxlen=self.__METRICS_WINDOW)
         self.__metrics_lock = threading.Lock()
         self.registry = ComponentRegistry(
-            self.__STALE_AFTER_SECONDS, self.integrations.exists
+            self.__STALE_AFTER_SECONDS, self.component_config, self.integrations.exists
         )
         templates = resources.files("llm_motherboard").joinpath("templates")
         self.__templates = {
@@ -633,6 +673,13 @@ class ComponentHub:
         history_path = (config.get("history") or {}).get("path", ":memory:")
         if not isinstance(history_path, str) or not history_path:
             raise ValueError("history.path must be a non-empty string")
+        components_file = section.get("file")
+        if components_file is None and history_path != ":memory:":
+            components_file = str(Path(history_path).with_name("components.yaml"))
+        if components_file is not None and (
+            not isinstance(components_file, str) or not components_file.strip()
+        ):
+            raise ValueError(f"{cls.__SECTION}.file must be a file path")
         summary_model = section.get("summary-model")
         if summary_model is not None and (
             not isinstance(summary_model, str) or not summary_model.strip()
@@ -674,6 +721,7 @@ class ComponentHub:
             float(summary_interval),
             max_concurrent,
             skills_dir,
+            components_file,
         )
 
     @property
@@ -744,9 +792,18 @@ class ComponentHub:
                 target=self.__summary_loop, name="component-summaries", daemon=True
             )
             self.__summary_thread.start()
+        self.__keep_open_stop.clear()
+        self.__keep_open_thread = threading.Thread(
+            target=self.__keep_open_loop, name="web-apps-keep-open", daemon=True
+        )
+        self.__keep_open_thread.start()
 
     def stop(self) -> None:
         self.__summary_stop.set()
+        self.__keep_open_stop.set()
+        if self.__keep_open_thread is not None:
+            self.__keep_open_thread.join(timeout=5)
+            self.__keep_open_thread = None
         if self.__server:
             self.__server.shutdown()
             self.__server.server_close()
@@ -756,13 +813,25 @@ class ComponentHub:
         self.agent_runner.stop(timeout=5)
         self.history.close()
         self.skills.close()
-        self.summaries.close()
         self.board.close()
         self.agents.close()
-        self.integrations.close()
 
     def is_authorized(self, api_key: str) -> bool:
         return api_key in self.__api_keys
+
+    def forward_webapp(
+        self,
+        name: str,
+        method: str,
+        target: str,
+        headers: Iterable[tuple[str, str]],
+        body: bytes,
+    ) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
+        """Forward a request to web app ``name`` with its signed-in session."""
+        config = self.integrations.get(name)
+        if config["type"] != "webapp":
+            raise ComponentError(400, f"{name} is not a webapp component")
+        return self.__webapp_client(config).forward(method, target, headers, body)
 
     def dashboard(self) -> str:
         return self.__templates["dashboard.html"]
@@ -980,6 +1049,8 @@ class ComponentHub:
             )
         for item in self.integration_components():
             description = item["description"]
+            summary = stored.get(item["name"]) if item["type"] == "webapp" else None
+            text = summary["summary"] if summary else ""
             components.append(
                 {
                     **item,
@@ -987,20 +1058,23 @@ class ComponentHub:
                     "connected_at": item["created_at"],
                     "last_seen": None,
                     "fingerprint": "",
-                    "summary": excerpt(description, self.__LIST_SUMMARY_CHARS),
-                    "headline": description.splitlines()[0] if description else "",
-                    "dirty": False,
-                    "summarized_at": None,
-                    "summary_model": "",
-                    "summary_error": "",
+                    "summary": excerpt(text or description, self.__LIST_SUMMARY_CHARS),
+                    "headline": (summary["headline"] if text else "")
+                    or (description.splitlines()[0] if description else ""),
+                    "dirty": bool(summary and summary["dirty"]),
+                    "summarized_at": summary["generated_at"] if summary else None,
+                    "summary_model": summary["model"] if summary else "",
+                    "summary_error": summary["error"] if summary else "",
                 }
             )
         return components
 
     # Integration components (hub-managed HTTP APIs and MCP servers).
 
-    def __integration_client(self, name: str) -> HttpComponent | McpComponent:
+    def __integration_client(self, name: str) -> Client:
         config = self.integrations.get(name)
+        if config["type"] == "webapp":
+            return self.__webapp_client(config)
         with self.__clients_lock:
             client = self.__clients.get(name)
             if client is None or client.config["updated_at"] != config["updated_at"]:
@@ -1008,12 +1082,28 @@ class ComponentHub:
                 self.__clients[name] = client
             return client
 
+    def __webapp_client(self, config: dict[str, Any]) -> WebAppComponent:
+        # Stateless and cheap, so built per call: browser edits apply at once.
+        browser = self.browsers.get(config["browser"])
+        return WebAppComponent(
+            config,
+            Browser(browser["url"], browser["timeout"]),
+            self.__webapp_sessions,
+        )
+
     def __drop_client(self, name: str) -> None:
         with self.__clients_lock:
             self.__clients.pop(name, None)
 
     def __public_integration(self, config: dict[str, Any]) -> dict[str, Any]:
         item = public_config(config)
+        if config["type"] == "webapp":
+            check = self.__sessions.get(config["name"])
+            item["session"] = (
+                None
+                if check is None
+                else {"status": check.status, "needs_you": check.needs_you}
+            )
         if config["type"] == "mcp":
             with self.__clients_lock:
                 client = self.__clients.get(config["name"])
@@ -1049,27 +1139,55 @@ class ComponentHub:
             raise ComponentError(
                 409, f"component name {name} is used by a connected shell component"
             )
+        self.__require_browser(request)
         config = self.integrations.create(request)
         self.__drop_client(config["name"])
         return self.__public_integration(config)
 
     def update_integration(self, name: str, request: dict[str, Any]) -> dict[str, Any]:
+        self.__require_browser(request)
         config = self.integrations.update(name, request)
         self.__drop_client(name)
+        if config["type"] == "webapp":
+            self.summaries.mark_dirty(name, "configuration changed")
         return self.__public_integration(config)
 
     def delete_integration(self, name: str) -> None:
         self.integrations.delete(name)
         self.__drop_client(name)
+        self.summaries.delete(name)
+
+    def __require_browser(self, request: dict[str, Any]) -> None:
+        browser = request.get("browser") if isinstance(request, dict) else None
+        if isinstance(browser, str):
+            self.browsers.get(browser)
+
+    def put_browser(self, name: str, request: Any) -> dict[str, Any]:
+        return self.browsers.put(
+            validate_name(name, "browser"), validate_browser(request)
+        )
+
+    def delete_browser(self, name: str) -> None:
+        users = [
+            item["name"]
+            for item in self.integrations.list()
+            if item.get("browser") == name
+        ]
+        if users:
+            raise ComponentError(
+                409, f"browser {name} is used by web apps: {', '.join(users)}"
+            )
+        self.browsers.delete(name)
 
     def test_integration(self, name: str) -> dict[str, Any]:
-        """http: GET the base URL; mcp: initialize and list tools."""
+        """http: GET the base URL; mcp: initialize and list tools; webapp:
+        reach the browser and count the app's tabs."""
         client = self.__integration_client(name)
         return {"name": name, "type": client.config["type"], **client.test()}
 
     def integration_components(self) -> list[dict[str, Any]]:
         """Integration components shaped like ``/components`` entries."""
-        return [{**item, "root": item["url"]} for item in self.list_integrations()]
+        return [{"root": item["url"], **item} for item in self.list_integrations()]
 
     def __integration_context(
         self, components: list[dict[str, Any]], policy: ToolPolicy
@@ -1122,7 +1240,40 @@ class ComponentHub:
                 "mcp_list_tools shows full input schemas; * marks required "
                 "arguments):\n" + "\n".join(mcp_lines)
             )
+        summaries = {item["name"]: item for item in self.summaries.list()}
+        webapp_lines = [
+            f"- {item['name']} ({item['url']})"
+            + (" [proxy]" if item.get("curl") else "")
+            + ": "
+            + self.__webapp_briefing(item, summaries.get(item["name"]))
+            for item in components
+            if item.get("type") == "webapp"
+        ]
+        if webapp_lines:
+            tools.extend(WEBAPP_TOOLS)
+            sections.append(
+                "Web app components (signed in as the user in a browser: "
+                "webapp_tabs lists the app's open tabs, webapp_read reads a "
+                "tab's text, webapp_open opens a page of the app). Apps marked "
+                "[proxy] also take any HTTP request as the user: from a "
+                "component shell, send it to "
+                '"$MOTHERBOARD_URL/webapps/<name>/<path and query>" with '
+                '-H "Authorization: Bearer $MOTHERBOARD_TOKEN"; the hub '
+                "attaches the session and relays the response unchanged:\n"
+                + "\n".join(webapp_lines)
+            )
         return tools, "\n\n".join(sections)
+
+    def __webapp_briefing(
+        self, item: dict[str, Any], summary: dict[str, Any] | None
+    ) -> str:
+        if summary and summary["summary"]:
+            text = excerpt(summary["summary"], self.__BRIEFING_CHARS)
+            return text + (" (summary may be out of date)" if summary["dirty"] else "")
+        return (
+            excerpt(item.get("description", ""), self.__BRIEFING_CHARS)
+            or "no description"
+        )
 
     def __mcp_listing(self, name: str) -> str:
         """An MCP component's tools for the system text, from cache only.
@@ -1158,11 +1309,19 @@ class ComponentHub:
                 403, f"component {name} is not permitted for this agent run"
             )
         client = self.__integration_client(name)
-        expected = "http" if tool_name == "http_request" else "mcp"
+        expected = (
+            "http"
+            if tool_name == "http_request"
+            else "webapp" if tool_name in WEBAPP_TOOL_NAMES else "mcp"
+        )
         if client.config["type"] != expected:
-            raise ComponentError(
-                400, f"component {name} is not an {expected} component"
-            )
+            raise ComponentError(400, f"component {name} is not a {expected} component")
+        if isinstance(client, WebAppComponent):
+            if tool_name == "webapp_tabs":
+                return client.tabs()
+            if tool_name == "webapp_read":
+                return client.read(arguments.get("tab"), arguments.get("offset", 0))
+            return client.open(arguments.get("path"))
         if isinstance(client, HttpComponent):
             method = arguments.get("method", "GET")
             if not isinstance(method, str) or not method.strip():
@@ -1267,14 +1426,27 @@ class ComponentHub:
 
         The snapshot is gathered through the component itself (list + read jobs),
         so only what its ``allow`` permits is used. Failures are recorded on the
-        stored summary, which keeps its previous text.
+        stored summary, which keeps its previous text. Web apps are summarized
+        from a survey of their start page in the browser.
         """
         if self.integrations.exists(name):
-            raise ComponentError(
-                400,
-                f"component {name} is an integration; its description is its "
-                "briefing",
+            config = self.integrations.get(name)
+            if config["type"] != "webapp":
+                raise ComponentError(
+                    400,
+                    f"component {name} is an integration; its description is its "
+                    "briefing",
+                )
+            generation = self.summaries.begin_generation(name)
+            content, used = self.__generate_summary(
+                name,
+                api_key,
+                model,
+                self.__WEBAPP_SUMMARY_PROMPT,
+                self.__webapp_client(config).survey,
             )
+            self.summaries.save(name, content, "", used, generation)
+            return self.get_summary(name)
         component = self.registry.get(name)
         if "read" not in component.allow:
             raise ComponentError(
@@ -1282,9 +1454,31 @@ class ComponentHub:
             )
         fingerprint = component.fingerprint
         generation = self.summaries.begin_generation(name)
+        content, used = self.__generate_summary(
+            name,
+            api_key,
+            model,
+            self.__SUMMARY_PROMPT,
+            lambda: self.__component_snapshot(component),
+        )
+        self.summaries.save(name, content, fingerprint, used, generation)
+        if (component.fingerprint or "") != (fingerprint or ""):
+            # The content changed while the summary was being generated.
+            self.summaries.mark_dirty(name, "content changed")
+        return self.get_summary(name)
+
+    def __generate_summary(
+        self,
+        name: str,
+        api_key: str,
+        model: str | None,
+        prompt: str,
+        snapshot: Callable[[], str],
+    ) -> tuple[str, str]:
+        """Summary text and the model used; failures are recorded on ``name``."""
         try:
-            snapshot = self.__component_snapshot(component)
-            model = self.default_model(
+            material = snapshot()
+            chosen = self.default_model(
                 api_key,
                 (model or "").strip() or self.summaries.model() or self.summary_model,
                 "summarize with",
@@ -1293,10 +1487,10 @@ class ComponentHub:
                 "chat/completions",
                 api_key,
                 {
-                    "model": model,
+                    "model": chosen,
                     "messages": [
-                        {"role": "system", "content": self.__SUMMARY_PROMPT},
-                        {"role": "user", "content": snapshot},
+                        {"role": "system", "content": prompt},
+                        {"role": "user", "content": material},
                     ],
                     "stream": False,
                 },
@@ -1307,11 +1501,7 @@ class ComponentHub:
         except ComponentError as error:
             self.summaries.record_error(name, str(error))
             raise
-        self.summaries.save(name, content, fingerprint, model, generation)
-        if (component.fingerprint or "") != (fingerprint or ""):
-            # The content changed while the summary was being generated.
-            self.summaries.mark_dirty(name, "content changed")
-        return self.get_summary(name)
+        return content, chosen
 
     def __component_snapshot(self, component: Any) -> str:
         root = os.path.normpath(component.root)
@@ -1377,17 +1567,22 @@ class ComponentHub:
         if not self.__api_keys or not self.__summary_tick_lock.acquire(blocking=False):
             return []
         attempted: list[dict[str, str]] = []
+        # http/mcp integrations are never summarized: their description and
+        # tool list serve as the briefing.
+        shells = [
+            str(item["name"])
+            for item in self.registry.list()
+            if "read" in item["allow"]
+        ]
+        webapps = [
+            item["name"]
+            for item in self.integrations.list()
+            if item["type"] == "webapp"
+        ]
         try:
-            for component in sorted(self.registry.list(), key=lambda c: c["name"]):
+            for name in sorted(shells + webapps):
                 if self.__summary_stop.is_set():
                     break
-                name = str(component["name"])
-                # Integration components (http/mcp) are never summarized: their
-                # description and tool list serve as the briefing.
-                if component.get("type", "shell") != "shell":
-                    continue
-                if "read" not in component.get("allow", []):
-                    continue
                 stored = self.summaries.get(name)
                 if stored and stored["summary"] and not stored["dirty"]:
                     continue
@@ -1407,6 +1602,35 @@ class ComponentHub:
         finally:
             self.__summary_tick_lock.release()
         return attempted
+
+    def keep_web_apps_open(self) -> dict[str, SessionCheck]:
+        """Check each keep_open web app; post when one first needs the user."""
+        with self.__sessions_lock:
+            for config in self.integrations.list():
+                if not config.get("keep_open"):
+                    continue
+                name = config["name"]
+                previous = self.__sessions.get(name, SessionCheck("unchecked", False))
+                try:
+                    check = self.__webapp_client(config).keep_signed_in(previous)
+                except ComponentError as error:
+                    check = SessionCheck(str(error), True, previous.tab)
+                if check.needs_you and not previous.needs_you:
+                    self.board.post(
+                        self.__WEB_APPS_CHANNEL,
+                        "hub",
+                        f"Web app {name} needs you: {check.status}. "
+                        f"Sign in at {config['url']} in browser {config['browser']}.",
+                    )
+                self.__sessions[name] = check
+            return dict(self.__sessions)
+
+    def __keep_open_loop(self) -> None:
+        while not self.__keep_open_stop.wait(self.__KEEP_OPEN_SECONDS):
+            try:
+                self.keep_web_apps_open()
+            except Exception:  # noqa: BLE001 - keep the checker alive
+                pass
 
     def __summary_loop(self) -> None:
         while not self.__summary_stop.wait(self.summary_interval):
@@ -1581,12 +1805,12 @@ class ComponentHub:
         components: list[dict[str, Any]],
         author: str,
         policy: ToolPolicy | None = None,
-        max_rounds: int = __CHAT_MAX_ROUNDS,
+        max_rounds: int | None = None,
         extra_system: str = "",
         extra_tools: list[dict[str, Any]] | None = None,
         checkpoint: Callable[[], None] | None = None,
         on_round: Callable[[int], None] | None = None,
-        exhausted_message: str = "assistant exceeded the maximum tool-call rounds",
+        exhausted_message: str = "",
         record_metrics: bool = True,
     ) -> str:
         """Run the model <-> tool loop on a stored conversation.
@@ -1623,7 +1847,10 @@ class ComponentHub:
                 {"messages": self.__history_messages(conversation["messages"])},
                 context.system,
             )["messages"]
-            for round_index in range(max_rounds):
+            round_indexes = (
+                itertools.count() if max_rounds is None else range(max_rounds)
+            )
+            for round_index in round_indexes:
                 if checkpoint is not None:
                     checkpoint()
                 if on_round is not None:
@@ -2429,9 +2656,9 @@ class ComponentHub:
             .replace('"__API_KEY__"', shlex.quote(api_key))
         )
 
-    def timeout(self, requested: Any) -> float:
+    def timeout(self, requested: Any) -> float | None:
         if requested is None:
-            return self.__DEFAULT_TIMEOUT_SECONDS
+            return None
         if not _is_number(requested):
             raise ComponentError(400, "timeout must be a number of seconds")
         return max(1.0, min(float(requested), self.__MAX_TIMEOUT_SECONDS))
@@ -2448,6 +2675,17 @@ class ComponentHubServer(ThreadingHTTPServer):
 class ComponentHubHandler(BaseHTTPRequestHandler):
     # Responses larger than this are relayed in full but recorded truncated.
     __RECORD_LIMIT_BYTES = 4 * 1024 * 1024
+    # Hop-by-hop headers are re-framed by the relay; session cookies stay in
+    # the hub.
+    __UNRELAYED_RESPONSE_HEADERS = frozenset(
+        {
+            "connection",
+            "content-length",
+            "keep-alive",
+            "set-cookie",
+            "transfer-encoding",
+        }
+    )
     server: ComponentHubServer
     protocol_version = "HTTP/1.1"
 
@@ -2499,6 +2737,8 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                 return True  # client key or component token
             case ("GET" | "POST", ["v1" | "v1beta", *_]):
                 return True  # the proxy accepts every gateway key style
+            case (_, ["webapps", _, *_]):
+                return True  # client key or any component token
             case (
                 ("DELETE", ["components", _])
                 | ("POST", ["components", _, "summary", "dirty"])
@@ -2529,6 +2769,7 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
             "v1beta": self.__route_gateway,
             "history": self.__route_history,
             "agents": self.__route_agents,
+            "webapps": self.__route_webapps,
         }
         router = routers.get(parts[0])
         if router is None:
@@ -2731,6 +2972,13 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                 self.__raw(204, b"")
             case ("POST", ["integrations", "components", name, "test"]):
                 self.__json(200, hub.test_integration(name))
+            case ("GET", ["integrations", "browsers"]):
+                self.__json(200, {"browsers": hub.browsers.list()})
+            case ("PUT", ["integrations", "browsers", name]):
+                self.__json(200, hub.put_browser(name, self.__json_body(body)))
+            case ("DELETE", ["integrations", "browsers", name]):
+                hub.delete_browser(name)
+                self.__raw(204, b"")
             case ("GET", ["summaries", "settings"]):
                 self.__json(200, hub.summary_settings())
             case ("PUT", ["summaries", "settings"]):
@@ -2979,7 +3227,8 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                     "X-Job-Id": job.id,
                     "X-Job-Kind": job.kind,
                     "X-Job-Path": urllib.parse.quote(job.path),
-                    "X-Job-Timeout": str(int(job.timeout)),
+                    # 0 disables the limit in GNU timeout.
+                    "X-Job-Timeout": str(int(job.timeout or 0)),
                 },
             )
 
@@ -3103,6 +3352,35 @@ class ComponentHubHandler(BaseHTTPRequestHandler):
                     captured,
                     event_stream,
                 )
+        finally:
+            connection.close()
+
+    def __route_webapps(
+        self, method: str, parts: list[str], _query: Any, body: bytes
+    ) -> None:
+        """Relay ``/webapps/<name>/<path>?<query>`` to the app as the user."""
+        hub = self.server.hub
+        credential = self.__bearer()
+        if not (hub.is_authorized(credential) or hub.registry.is_token(credential)):
+            raise ComponentError(401, "a client API key or component token is required")
+        raw = urllib.parse.urlsplit(self.path)
+        prefix = f"/webapps/{urllib.parse.quote(parts[1], safe='')}"
+        target = raw.path[len(prefix) :].lstrip("/") + (
+            f"?{raw.query}" if raw.query else ""
+        )
+        connection, response = hub.forward_webapp(
+            parts[1], method, target, self.headers.items(), body
+        )
+        try:
+            headers = {
+                name: value
+                for name, value in response.getheaders()
+                if name.lower() not in self.__UNRELAYED_RESPONSE_HEADERS
+            }
+            self.__relay_stream(response, headers)
+        except (OSError, http.client.HTTPException):
+            # Headers may already be sent; just drop the connection.
+            self.close_connection = True
         finally:
             connection.close()
 

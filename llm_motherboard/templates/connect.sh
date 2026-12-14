@@ -200,6 +200,8 @@ run_job() {
       # Run in the background and wait, so a TERM for this job runs its trap
       # at once and forwards the signal (timeout puts the command in its own
       # process group, which a group kill of this job would not reach).
+      # Commands reach hub services such as the web app proxy with these.
+      export MOTHERBOARD_URL="$hub" MOTHERBOARD_TOKEN="$token"
       if command -v timeout >/dev/null 2>&1; then
         (cd "$root" && exec timeout "$timeout" bash "$job/body") < /dev/null > "$job/output" 2>&1 &
       else

@@ -6,6 +6,9 @@ import uuid
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
+
+from llm_motherboard.component_config import ComponentConfig
 
 
 class ComponentError(Exception):
@@ -19,7 +22,7 @@ class Job:
     kind: str
     path: str
     payload: bytes
-    timeout: float
+    timeout: float | None
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     done: threading.Event = field(default_factory=threading.Event)
     status: int = 0
@@ -105,23 +108,24 @@ class Component:
 
 
 class ComponentRegistry:
+    """Connected shell components. Every project that has connected is saved in
+    the components file's ``projects`` section, so clients can list it as
+    disconnected (and offer a reconnect command) until it is forgotten."""
+
     __NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-    # How many disconnected components are remembered for the dashboard.
-    MAX_DISCONNECTED = 200
 
     def __init__(
         self,
         stale_after_seconds: float,
+        config: ComponentConfig,
         is_reserved: Callable[[str], bool] | None = None,
     ) -> None:
         self.__stale_after = stale_after_seconds
+        self.__config = config
         # Names owned by other component types (e.g. hub-managed integrations).
         self.__is_reserved = is_reserved
         self.__components: dict[str, Component] = {}
         self.__revoked: dict[str, Component] = {}
-        # Last known description of components that went away, so clients can
-        # show them as disconnected and offer a reconnect command.
-        self.__disconnected: dict[str, dict[str, object]] = {}
         self.__lock = threading.Lock()
 
     def register(
@@ -149,9 +153,21 @@ class ComponentRegistry:
                     raise ComponentError(409, f"component {name} is already connected")
             component = Component(name, root, allow)
             self.__revoked.pop(name, None)
-            self.__disconnected.pop(name, None)
             self.__components[name] = component
-            return component
+        self.__config.update(
+            "projects",
+            lambda projects: projects.update(
+                {
+                    name: {
+                        "root": root,
+                        "allow": sorted(allow),
+                        "connected_at": component.connected_at,
+                        "disconnected_at": None,
+                    }
+                }
+            ),
+        )
+        return component
 
     def get(self, name: str) -> Component:
         with self.__lock:
@@ -171,30 +187,55 @@ class ComponentRegistry:
             raise ComponentError(401, "invalid component token")
         return component
 
+    def is_token(self, token: str) -> bool:
+        """Whether ``token`` belongs to a connected component."""
+        with self.__lock:
+            self.__drop_stale()
+            components = list(self.__components.values())
+        return bool(token) and any(
+            secrets.compare_digest(component.token, token) for component in components
+        )
+
     def remove(self, name: str) -> None:
         with self.__lock:
             component = self.__components.pop(name, None)
             if component is not None:
                 self.__revoked[name] = component
-                self.__remember_disconnected(component)
         if component is None:
             raise ComponentError(404, f"component {name} is not connected")
         component.revoke()
+        self.__save_disconnected(component)
 
     def forget(self, name: str) -> None:
-        """Drop a disconnected component from the remembered list."""
-        with self.__lock:
-            if self.__disconnected.pop(name, None) is None:
+        """Delete a disconnected project from the components file."""
+        if self.is_connected(name):
+            raise ComponentError(409, f"component {name} is connected")
+
+        def change(projects: dict[str, Any]) -> None:
+            if projects.pop(name, None) is None:
                 raise ComponentError(404, f"component {name} is not known")
 
+        self.__config.update("projects", change)
+
     def disconnected(self) -> list[dict[str, object]]:
+        """Saved projects that are not connected now."""
         with self.__lock:
             self.__drop_stale()
-            return [
-                dict(entry)
-                for name, entry in self.__disconnected.items()
-                if name not in self.__components
-            ]
+            connected = set(self.__components)
+        projects = self.__config.section("projects")
+        return [
+            {
+                "name": name,
+                "root": entry["root"],
+                "allow": entry["allow"],
+                "connected_at": entry["connected_at"],
+                "last_seen": entry["disconnected_at"],
+                "fingerprint": "",
+                "disconnected_at": entry["disconnected_at"],
+            }
+            for name, entry in projects.items()
+            if name not in connected
+        ]
 
     def acknowledge_revocation(self, name: str, component: Component) -> None:
         with self.__lock:
@@ -212,17 +253,21 @@ class ComponentRegistry:
             return name in self.__components
 
     def __drop_stale(self) -> None:
+        # Caller holds self.__lock.
         cutoff = time.time() - self.__stale_after
         for name, component in list(self.__components.items()):
             if component.last_seen < cutoff:
                 del self.__components[name]
-                self.__remember_disconnected(component)
                 component.revoke()
+                self.__save_disconnected(component)
 
-    def __remember_disconnected(self, component: Component) -> None:
-        entry = component.describe()
-        entry["disconnected_at"] = time.time()
-        self.__disconnected.pop(component.name, None)
-        self.__disconnected[component.name] = entry
-        while len(self.__disconnected) > self.MAX_DISCONNECTED:
-            del self.__disconnected[next(iter(self.__disconnected))]
+    def __save_disconnected(self, component: Component) -> None:
+        disconnected_at = time.time()
+
+        def change(projects: dict[str, Any]) -> None:
+            entry = projects.get(component.name)
+            # A reconnect may already have replaced the entry.
+            if entry is not None and entry["connected_at"] == component.connected_at:
+                entry["disconnected_at"] = disconnected_at
+
+        self.__config.update("projects", change)

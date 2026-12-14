@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from llm_motherboard.component_config import ComponentConfig
 from llm_motherboard.components import ComponentError
 from llm_motherboard.integrations import (
     HttpComponent,
@@ -351,79 +352,73 @@ class TestIntegrationStore:
         ],
     )
     def test_validation(self, change: dict[str, Any], message: str) -> None:
-        store = IntegrationStore()
-        try:
-            with pytest.raises(ComponentError, match=message) as error:
-                store.create(_http_config("http://127.0.0.1:1") | change)
-            assert error.value.status == 400
-            with pytest.raises(ComponentError, match="url"):
-                store.create({"name": "m", "type": "mcp", "base_url": "http://h/"})
-            store.create({"name": "m", "type": "mcp", "url": "http://h/mcp?x=1"})
-        finally:
-            store.close()
+        store = IntegrationStore(ComponentConfig())
+        with pytest.raises(ComponentError, match=message) as error:
+            store.create(_http_config("http://127.0.0.1:1") | change)
+        assert error.value.status == 400
+        with pytest.raises(ComponentError, match="url"):
+            store.create({"name": "m", "type": "mcp", "base_url": "http://h/"})
+        store.create({"name": "m", "type": "mcp", "url": "http://h/mcp?x=1"})
 
     def test_origin_change_drops_secret_headers(self) -> None:
-        store = IntegrationStore()
-        try:
-            store.create(_http_config("http://127.0.0.1:8000"))
-            # A same-origin path change keeps the stored secret (also via "***").
-            store.update("api", {"base_url": "http://127.0.0.1:8000/v2/"})
-            assert store.get("api")["headers"] == {"Authorization": SECRET}
+        store = IntegrationStore(ComponentConfig())
+        store.create(_http_config("http://127.0.0.1:8000"))
+        # A same-origin path change keeps the stored secret (also via "***").
+        store.update("api", {"base_url": "http://127.0.0.1:8000/v2/"})
+        assert store.get("api")["headers"] == {"Authorization": SECRET}
+        store.update(
+            "api",
+            {
+                "base_url": "HTTP://127.0.0.1:8000/v3/",
+                "headers": {"Authorization": "***"},
+            },
+        )
+        assert store.get("api")["headers"] == {"Authorization": SECRET}
+        # Moving to another origin: "***" is rejected and nothing is kept.
+        for url in (
+            "http://attacker.example:8000/",
+            "https://127.0.0.1:8000/",
+            "http://127.0.0.1:9000/",
+        ):
+            with pytest.raises(ComponentError, match="re-enter secret") as error:
+                store.update(
+                    "api",
+                    {"base_url": url, "headers": {"Authorization": "***"}},
+                )
+            assert error.value.status == 400
+        store.update("api", {"base_url": "http://attacker.example:8000/"})
+        assert store.get("api")["headers"] == {}
+        # New values entered with the move are stored.
+        store.update(
+            "api",
+            {"base_url": "http://other.example/", "headers": {"X-Key": "new"}},
+        )
+        assert store.get("api")["headers"] == {"X-Key": "new"}
+        # Default ports are normalized: http://h == http://h:80.
+        store.update("api", {"headers": {"X-Key": "kept-secret"}})
+        store.update("api", {"base_url": "http://other.example:80/x/"})
+        assert store.get("api")["headers"] == {"X-Key": "kept-secret"}
+        # MCP components use "url".
+        store.create(
+            {
+                "name": "m",
+                "type": "mcp",
+                "url": "https://mcp.example/mcp",
+                "headers": {"Authorization": SECRET},
+            }
+        )
+        store.update("m", {"url": "https://mcp.example:443/other"})
+        assert store.get("m")["headers"] == {"Authorization": SECRET}
+        with pytest.raises(ComponentError, match="re-enter secret"):
             store.update(
-                "api",
+                "m",
                 {
-                    "base_url": "HTTP://127.0.0.1:8000/v3/",
+                    "url": "https://evil.example/mcp",
                     "headers": {"Authorization": "***"},
                 },
             )
-            assert store.get("api")["headers"] == {"Authorization": SECRET}
-            # Moving to another origin: "***" is rejected and nothing is kept.
-            for url in (
-                "http://attacker.example:8000/",
-                "https://127.0.0.1:8000/",
-                "http://127.0.0.1:9000/",
-            ):
-                with pytest.raises(ComponentError, match="re-enter secret") as error:
-                    store.update(
-                        "api",
-                        {"base_url": url, "headers": {"Authorization": "***"}},
-                    )
-                assert error.value.status == 400
-            store.update("api", {"base_url": "http://attacker.example:8000/"})
-            assert store.get("api")["headers"] == {}
-            # New values entered with the move are stored.
-            store.update(
-                "api",
-                {"base_url": "http://other.example/", "headers": {"X-Key": "new"}},
-            )
-            assert store.get("api")["headers"] == {"X-Key": "new"}
-            # Default ports are normalized: http://h == http://h:80.
-            store.update("api", {"headers": {"X-Key": "kept-secret"}})
-            store.update("api", {"base_url": "http://other.example:80/x/"})
-            assert store.get("api")["headers"] == {"X-Key": "kept-secret"}
-            # MCP components use "url".
-            store.create(
-                {
-                    "name": "m",
-                    "type": "mcp",
-                    "url": "https://mcp.example/mcp",
-                    "headers": {"Authorization": SECRET},
-                }
-            )
-            store.update("m", {"url": "https://mcp.example:443/other"})
-            assert store.get("m")["headers"] == {"Authorization": SECRET}
-            with pytest.raises(ComponentError, match="re-enter secret"):
-                store.update(
-                    "m",
-                    {
-                        "url": "https://evil.example/mcp",
-                        "headers": {"Authorization": "***"},
-                    },
-                )
-            store.update("m", {"url": "https://evil.example/mcp"})
-            assert store.get("m")["headers"] == {}
-        finally:
-            store.close()
+        store.update("m", {"url": "https://evil.example/mcp"})
+        assert store.get("m")["headers"] == {}
 
     def test_names_collide_with_shell_components_both_ways(
         self, tmp_path: Path

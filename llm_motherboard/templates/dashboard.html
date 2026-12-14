@@ -273,6 +273,7 @@
     .summary-settings label { margin: 0; font-weight: 600; }
     .summary-settings select { width: auto; min-width: 220px; max-width: 100%; }
     .summary-settings .feedback { margin: 0; }
+    .summary-settings[hidden] { display: none; }
     .summary-error { margin: 8px 0 0; color: var(--error); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
     .skill-form { display: grid; gap: 16px; margin: 0 0 32px; padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
     .skill-form textarea { width: 100%; min-width: 0; min-height: 180px; resize: vertical; padding: 12px; border: 1px solid #c5d0da; border-radius: 8px; background: #fff; color: var(--ink); font-family: "IBM Plex Mono", "DejaVu Sans Mono", monospace; font-size: 13px; line-height: 1.6; }
@@ -338,6 +339,7 @@
     .type-badge { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 10px; background: #eef1f5; color: #3d4a57; font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; vertical-align: middle; }
     .type-badge.http { background: #fff3df; color: #8a5300; }
     .type-badge.mcp { background: #efe8ff; color: #5b37b0; }
+    .type-badge.webapp { background: #e3f4ea; color: #1d6b3f; }
     .integration-form { margin-top: 24px; }
     .component-tabs { display: flex; gap: 4px; margin: 4px 0 0; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
     .component-tabs::-webkit-scrollbar { display: none; }
@@ -450,6 +452,12 @@
               <button type="button" role="tab" id="component-tab-shell" data-component-tab="shell" aria-controls="component-panel-shell" aria-selected="true">Projects<span class="tab-count" id="component-count-shell">0</span></button>
               <button type="button" role="tab" id="component-tab-http" data-component-tab="http" aria-controls="component-panel-integrations" aria-selected="false" tabindex="-1">HTTP APIs<span class="tab-count" id="component-count-http">0</span></button>
               <button type="button" role="tab" id="component-tab-mcp" data-component-tab="mcp" aria-controls="component-panel-integrations" aria-selected="false" tabindex="-1">MCP servers<span class="tab-count" id="component-count-mcp">0</span></button>
+              <button type="button" role="tab" id="component-tab-webapp" data-component-tab="webapp" aria-controls="component-panel-integrations" aria-selected="false" tabindex="-1">Web apps<span class="tab-count" id="component-count-webapp">0</span></button>
+            </div>
+            <div class="summary-settings" id="summary-settings">
+              <label for="summary-model">Summary model</label>
+              <select id="summary-model" disabled><option value="">Loading models…</option></select>
+              <span id="summary-model-status" class="feedback" role="status" aria-live="polite"></span>
             </div>
             <div id="component-panel-shell" role="tabpanel" aria-labelledby="component-tab-shell">
             <p class="feedback tab-intro">Project directories that connect out to the motherboard. Run the install command inside the project.</p>
@@ -466,11 +474,6 @@
               <label class="reveal-key"><input id="reveal-key" type="checkbox">Show API key</label>
               <p id="copy-status" role="status" aria-live="polite"></p>
             </div>
-            <div class="summary-settings">
-              <label for="summary-model">Summary model</label>
-              <select id="summary-model" disabled><option value="">Loading models…</option></select>
-              <span id="summary-model-status" class="feedback" role="status" aria-live="polite"></span>
-            </div>
             <div class="table-wrap">
               <table>
                 <thead><tr><th scope="col">Name</th><th scope="col">Project root</th><th scope="col">Permissions</th><th scope="col">Connected</th><th scope="col">Last seen</th><th scope="col">Summary</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
@@ -484,24 +487,44 @@
             <form id="integration-form" class="skill-form integration-form" autocomplete="off">
               <div class="section-heading"><h2 id="integration-form-title">Add integration</h2></div>
               <div class="setup-fields">
-                <select id="integration-type" hidden aria-hidden="true" tabindex="-1"><option value="http">HTTP API</option><option value="mcp">MCP server</option></select>
+                <select id="integration-type" hidden aria-hidden="true" tabindex="-1"><option value="http">HTTP API</option><option value="mcp">MCP server</option><option value="webapp">Web app</option></select>
                 <div><label for="integration-name">Name</label><input id="integration-name" required maxlength="64" pattern="[A-Za-z0-9._\-]+" placeholder="github-api" spellcheck="false"></div>
                 <div class="wide"><label for="integration-url" id="integration-url-label">Base URL</label><input id="integration-url" required type="url" maxlength="2048" placeholder="https://api.example.com/v1/" spellcheck="false"></div>
                 <div class="wide"><label for="integration-description">Description (briefing for models)</label><input id="integration-description" maxlength="2000" placeholder="What this API or server provides"></div>
                 <fieldset id="integration-methods-field" class="wide"><legend>Allowed methods</legend><div class="choices" id="integration-methods"><label><input type="checkbox" data-method="GET" checked>GET</label><label><input type="checkbox" data-method="POST">POST</label><label><input type="checkbox" data-method="PUT">PUT</label><label><input type="checkbox" data-method="PATCH">PATCH</label><label><input type="checkbox" data-method="DELETE">DELETE</label></div></fieldset>
-                <div><label for="integration-timeout">Timeout (seconds)</label><input id="integration-timeout" type="number" min="1" max="300" step="1" value="30"></div>
-                <fieldset class="wide"><legend>Headers (e.g. Authorization)</legend><div id="integration-headers" class="integration-headers"></div><button id="integration-add-header" type="button">Add header</button></fieldset>
+                <div id="integration-browser-field" hidden><label for="integration-browser">Browser</label><select id="integration-browser"></select></div>
+                <div id="integration-keep-open-field" class="wide" hidden><label><input id="integration-keep-open" type="checkbox"> Keep open (reopen the app's URL within a minute if no tab is on it)</label></div>
+                <div id="integration-sign-in-path-field" hidden><label for="integration-sign-in-path">Sign-in page path (needs keep open)</label><input id="integration-sign-in-path" maxlength="200" placeholder="/account/login" spellcheck="false"></div>
+                <div id="integration-sign-in-button-field" hidden><label for="integration-sign-in-button">Sign-in button to click (exact label)</label><input id="integration-sign-in-button" maxlength="200" placeholder="Log in with SAML" spellcheck="false"></div>
+                <div id="integration-curl-page-field" hidden><label for="integration-curl-page">Proxy: page to load (relative)</label><input id="integration-curl-page" maxlength="200" placeholder="/apm/home" spellcheck="false"></div>
+                <div id="integration-curl-path-field" hidden><label for="integration-curl-path">Proxy: API path to copy the session from</label><input id="integration-curl-path" maxlength="200" placeholder="/api/" spellcheck="false"></div>
+                <div id="integration-curl-headers-field" class="wide" hidden><label for="integration-curl-headers">Proxy: session headers to copy (comma-separated)</label><input id="integration-curl-headers" maxlength="2048" placeholder="cookie, user-agent, x-splunk-form-key" spellcheck="false"></div>
+                <div id="integration-curl-cacert-field" class="wide" hidden><label for="integration-curl-cacert">Proxy: CA cert file (optional)</label><input id="integration-curl-cacert" maxlength="200" placeholder="/data/ca-certificates/zscaler.crt" spellcheck="false"></div>
+                <div id="integration-timeout-field"><label for="integration-timeout">Timeout (seconds)</label><input id="integration-timeout" type="number" min="1" max="300" step="1" value="30"></div>
+                <fieldset class="wide" id="integration-headers-field"><legend>Headers (e.g. Authorization)</legend><div id="integration-headers" class="integration-headers"></div><button id="integration-add-header" type="button">Add header</button></fieldset>
               </div>
               <div class="setup-actions"><button id="integration-save" class="primary" type="submit">Add integration</button><button id="integration-test" type="button" hidden>Test</button><button id="integration-cancel" type="button" hidden>Cancel</button></div>
               <p id="integration-status" class="feedback" role="status" aria-live="polite"></p>
             </form>
             <div class="table-wrap" id="integration-table" hidden>
               <table>
-                <thead><tr><th scope="col">Name</th><th scope="col">URL</th><th scope="col">Access</th><th scope="col">Headers</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+                <thead><tr><th scope="col">Name</th><th scope="col">URL</th><th scope="col">Access</th><th scope="col">Headers</th><th scope="col" id="integration-summary-heading">Summary</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
                 <tbody id="integration-rows"></tbody>
               </table>
             </div>
             <div id="integration-empty" class="empty" hidden></div>
+            <form id="browser-form" class="skill-form integration-form" autocomplete="off" hidden>
+              <div class="section-heading"><h2>Browsers</h2></div>
+              <p class="feedback">Chrome instances web apps are read through, started with <code>--remote-debugging-port</code>. The DevTools port controls the whole browser: keep it on the host. Saving an existing name replaces it.</p>
+              <div class="setup-fields">
+                <div><label for="browser-name">Name</label><input id="browser-name" required maxlength="64" pattern="[A-Za-z0-9._\-]+" placeholder="chrome" spellcheck="false"></div>
+                <div class="wide"><label for="browser-url">DevTools URL</label><input id="browser-url" required type="url" maxlength="2048" placeholder="http://127.0.0.1:9222" spellcheck="false"></div>
+                <div><label for="browser-timeout">Timeout (seconds)</label><input id="browser-timeout" type="number" min="1" max="300" step="1" value="30"></div>
+              </div>
+              <div class="setup-actions"><button class="primary" type="submit">Save browser</button></div>
+              <p id="browser-status" class="feedback" role="status" aria-live="polite"></p>
+              <div class="table-wrap"><table><thead><tr><th scope="col">Name</th><th scope="col">DevTools URL</th><th scope="col">Timeout</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody id="browser-rows"></tbody></table></div>
+            </form>
             </div>
           </section>
           <section id="chat-page" aria-label="Agent chat" hidden>
@@ -1510,7 +1533,7 @@
       const response = await fetch('/summaries', {headers:{Authorization:`Bearer ${apiKey}`}, cache:'no-store'});
       if (!response.ok) throw new Error(`Summaries returned HTTP ${response.status}.`);
       componentSummaries = Object.fromEntries((await response.json()).summaries.map(item => [item.name, item]));
-      for (const cell of document.querySelectorAll('#rows [data-summary-for]')) fillSummaryCell(cell, cell.componentInfo);
+      for (const cell of document.querySelectorAll('[data-summary-for]')) fillSummaryCell(cell, cell.componentInfo);
     }
 
     function fillSummaryCell(cell, component) {
@@ -1542,7 +1565,7 @@
         when.append('Generated ', time, model ? ` · ${model}` : '');
       } else when.textContent = 'Not summarized yet';
       meta.append(when);
-      if (component.allow.includes('read') && component.connected !== false) {
+      if ((component.allow.includes('read') || component.type === 'webapp') && component.connected !== false) {
         const button = document.createElement('button'); button.type = 'button';
         const busy = regeneratingSummaries.has(component.name);
         button.disabled = busy; button.textContent = busy ? 'Generating…' : (generatedAt ? 'Regenerate' : 'Generate');
@@ -1569,11 +1592,19 @@
       }
       try { await loadSummaries(); }
       catch (error) { status(error.message, true); }
-      const current = document.querySelector(`#rows [data-summary-for="${CSS.escape(component.name)}"]`);
+      const current = document.querySelector(`[data-summary-for="${CSS.escape(component.name)}"]`);
       if (current) fillSummaryCell(current, current.componentInfo);
     }
 
-    const COMPONENT_TABS = ['shell', 'http', 'mcp'];
+    const COMPONENT_TABS = ['shell', 'http', 'mcp', 'webapp'];
+    const INTEGRATION_FORMS = {
+      http: {label: 'Add HTTP API', name: 'github-api', urlLabel: 'Base URL', url: 'https://api.example.com/v1/', empty: 'No HTTP APIs yet.',
+        intro: 'HTTP/REST APIs the motherboard calls on behalf of models and agents. Header values are secrets: they are sent only to that API and never shown again.'},
+      mcp: {label: 'Add MCP server', name: 'docs-mcp', urlLabel: 'MCP endpoint URL', url: 'https://mcp.example.com/mcp', empty: 'No MCP servers yet.',
+        intro: 'Remote MCP servers (Streamable HTTP) whose tools models and agents can call through the motherboard. Header values are secrets: they are sent only to that server and never shown again.'},
+      webapp: {label: 'Add web app', name: 'datadog', urlLabel: 'App URL', url: 'https://example.datadoghq.com/', empty: 'No web apps yet.',
+        intro: 'Web apps read through a browser you are signed in to. Read-only: models can list and read the app\'s tabs and open its pages, nothing else in the browser.'},
+    };
     let componentTab = 'shell';
 
     function selectComponentTab(tab, updateHash = true) {
@@ -1586,6 +1617,7 @@
         button.tabIndex = selected ? 0 : -1;
       }
       document.querySelector('#component-panel-shell').hidden = tab !== 'shell';
+      document.querySelector('#summary-settings').hidden = !['shell', 'webapp'].includes(tab);
       const panel = document.querySelector('#component-panel-integrations');
       panel.hidden = tab === 'shell';
       panel.setAttribute('aria-labelledby', `component-tab-${tab}`);
@@ -1639,19 +1671,27 @@
     }
 
     function updateIntegrationType() {
-      const http = document.querySelector('#integration-type').value === 'http';
-      document.querySelector('#integration-intro').textContent = http
-        ? 'HTTP/REST APIs the motherboard calls on behalf of models and agents. Header values are secrets: they are sent only to that API and never shown again.'
-        : 'Remote MCP servers (Streamable HTTP) whose tools models and agents can call through the motherboard. Header values are secrets: they are sent only to that server and never shown again.';
+      const type = document.querySelector('#integration-type').value;
+      const form = INTEGRATION_FORMS[type];
+      document.querySelector('#integration-intro').textContent = form.intro;
       if (!editingIntegration) {
-        const label = http ? 'Add HTTP API' : 'Add MCP server';
-        document.querySelector('#integration-form-title').textContent = label;
-        document.querySelector('#integration-save').textContent = label;
+        document.querySelector('#integration-form-title').textContent = form.label;
+        document.querySelector('#integration-save').textContent = form.label;
       }
-      document.querySelector('#integration-name').placeholder = http ? 'github-api' : 'docs-mcp';
-      document.querySelector('#integration-methods-field').hidden = !http;
-      document.querySelector('#integration-url-label').textContent = http ? 'Base URL' : 'MCP endpoint URL';
-      document.querySelector('#integration-url').placeholder = http ? 'https://api.example.com/v1/' : 'https://mcp.example.com/mcp';
+      document.querySelector('#integration-name').placeholder = form.name;
+      document.querySelector('#integration-methods-field').hidden = type !== 'http';
+      const webapp = type === 'webapp';
+      document.querySelector('#integration-browser-field').hidden = !webapp;
+      document.querySelector('#integration-keep-open-field').hidden = !webapp;
+      document.querySelector('#integration-sign-in-path-field').hidden = !webapp;
+      document.querySelector('#integration-sign-in-button-field').hidden = !webapp;
+      for (const id of ['page', 'path', 'headers', 'cacert']) document.querySelector(`#integration-curl-${id}-field`).hidden = !webapp;
+      document.querySelector('#integration-browser').required = webapp;
+      document.querySelector('#integration-timeout-field').hidden = webapp;
+      document.querySelector('#integration-headers-field').hidden = webapp;
+      document.querySelector('#browser-form').hidden = !webapp;
+      document.querySelector('#integration-url-label').textContent = form.urlLabel;
+      document.querySelector('#integration-url').placeholder = form.url;
     }
 
     function resetIntegrationForm() {
@@ -1675,6 +1715,14 @@
       document.querySelector('#integration-description').value = item.description || '';
       document.querySelector('#integration-timeout').value = item.timeout;
       for (const box of document.querySelectorAll('#integration-methods [data-method]')) box.checked = (item.allow_methods || ['GET']).includes(box.dataset.method);
+      if (item.browser) document.querySelector('#integration-browser').value = item.browser;
+      document.querySelector('#integration-keep-open').checked = Boolean(item.keep_open);
+      document.querySelector('#integration-sign-in-path').value = item.sign_in_path || '';
+      document.querySelector('#integration-sign-in-button').value = item.sign_in_button || '';
+      document.querySelector('#integration-curl-page').value = item.curl?.page || '';
+      document.querySelector('#integration-curl-path').value = item.curl?.path || '';
+      document.querySelector('#integration-curl-headers').value = (item.curl?.headers || []).join(', ');
+      document.querySelector('#integration-curl-cacert').value = item.curl?.cacert || '';
       for (const name of Object.keys(item.headers || {})) addIntegrationHeader(name, true);
       document.querySelector('#integration-form-title').textContent = `Edit ${item.name}`;
       document.querySelector('#integration-save').textContent = 'Save changes';
@@ -1698,9 +1746,24 @@
         type,
         name: document.querySelector('#integration-name').value.trim(),
         description: document.querySelector('#integration-description').value,
-        timeout: Number(document.querySelector('#integration-timeout').value) || 30,
-        headers,
       };
+      if (type === 'webapp') {
+        const curlPath = document.querySelector('#integration-curl-path').value.trim();
+        const curlHeaders = document.querySelector('#integration-curl-headers').value.split(',').map(name => name.trim()).filter(Boolean);
+        Object.assign(payload, {
+          browser: document.querySelector('#integration-browser').value,
+          keep_open: document.querySelector('#integration-keep-open').checked,
+          sign_in_path: document.querySelector('#integration-sign-in-path').value.trim() || null,
+          sign_in_button: document.querySelector('#integration-sign-in-button').value.trim() || null,
+          curl: curlPath ? {
+            page: document.querySelector('#integration-curl-page').value.trim() || null,
+            path: curlPath,
+            headers: curlHeaders,
+            cacert: document.querySelector('#integration-curl-cacert').value.trim() || null,
+          } : null,
+        });
+      }
+      else Object.assign(payload, {timeout: Number(document.querySelector('#integration-timeout').value) || 30, headers});
       payload[type === 'http' ? 'base_url' : 'url'] = document.querySelector('#integration-url').value.trim();
       if (type === 'http') payload.allow_methods = [...document.querySelectorAll('#integration-methods [data-method]')].filter(box => box.checked).map(box => box.dataset.method);
       return payload;
@@ -1723,6 +1786,7 @@
       if (!response.ok) throw new Error(await skillError(response, `Test failed (HTTP ${response.status}).`));
       const result = await response.json();
       if (!result.ok) integrationStatus.textContent = `✗ ${name}: ${result.error}`;
+      else if (result.type === 'webapp') integrationStatus.textContent = `✓ ${name}: ${result.browser}, ${result.tabs} open tab${result.tabs === 1 ? '' : 's'}.`;
       else if (result.type === 'mcp') integrationStatus.textContent = `✓ ${name}: connected${result.server ? ` to ${result.server}` : ''}, ${result.tools} tool${result.tools === 1 ? '' : 's'}.`;
       else integrationStatus.textContent = `✓ ${name}: base URL answered HTTP ${result.status}.`;
       await loadIntegrations();
@@ -1742,7 +1806,60 @@
       const response = await skillRequest('/integrations/components');
       if (!response.ok) throw new Error(`Integrations returned HTTP ${response.status}.`);
       integrations = (await response.json()).components;
+      const browserResponse = await skillRequest('/integrations/browsers');
+      if (!browserResponse.ok) throw new Error(`Browsers returned HTTP ${browserResponse.status}.`);
+      browsers = (await browserResponse.json()).browsers;
       renderIntegrations();
+      renderBrowsers();
+    }
+
+    let browsers = [];
+
+    function renderBrowsers() {
+      const select = document.querySelector('#integration-browser');
+      const selected = select.value;
+      select.replaceChildren(...browsers.map(item => new Option(item.name, item.name)));
+      if (browsers.some(item => item.name === selected)) select.value = selected;
+      const body = document.querySelector('#browser-rows');
+      body.replaceChildren();
+      for (const item of browsers) {
+        const row = document.createElement('tr');
+        for (const text of [item.name, item.url, `${item.timeout} s`]) {
+          const cell = document.createElement('td'); cell.textContent = text; row.append(cell);
+        }
+        const actions = document.createElement('td'); const wrap = document.createElement('div'); wrap.className = 'integration-actions';
+        const edit = document.createElement('button'); edit.type = 'button'; edit.textContent = 'Edit'; edit.setAttribute('aria-label', `Edit ${item.name}`);
+        edit.addEventListener('click', () => {
+          document.querySelector('#browser-name').value = item.name;
+          document.querySelector('#browser-url').value = item.url;
+          document.querySelector('#browser-timeout').value = item.timeout;
+        });
+        const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'danger'; remove.textContent = 'Delete'; remove.setAttribute('aria-label', `Delete ${item.name}`);
+        remove.addEventListener('click', () => deleteBrowser(item.name).catch(error => browserStatus.textContent = error.message));
+        wrap.append(edit, remove); actions.append(wrap); row.append(actions);
+        body.append(row);
+      }
+    }
+
+    const browserStatus = document.querySelector('#browser-status');
+
+    async function saveBrowser(event) {
+      event.preventDefault();
+      const name = document.querySelector('#browser-name').value.trim();
+      const payload = {url: document.querySelector('#browser-url').value.trim(), timeout: Number(document.querySelector('#browser-timeout').value) || 30};
+      const response = await skillRequest(`/integrations/browsers/${encodeURIComponent(name)}`, {method: 'PUT', body: JSON.stringify(payload)});
+      if (!response.ok) throw new Error(await skillError(response, `Could not save browser (HTTP ${response.status}).`));
+      document.querySelector('#browser-form').reset();
+      browserStatus.textContent = `Saved ${name}.`;
+      await loadIntegrations();
+    }
+
+    async function deleteBrowser(name) {
+      if (!confirm(`Delete browser “${name}”?`)) return;
+      const response = await skillRequest(`/integrations/browsers/${encodeURIComponent(name)}`, {method: 'DELETE'});
+      if (!response.ok) throw new Error(await skillError(response, `Could not delete browser (HTTP ${response.status}).`));
+      browserStatus.textContent = `Deleted ${name}.`;
+      await loadIntegrations();
     }
 
     function renderIntegrations() {
@@ -1752,24 +1869,35 @@
       document.querySelector('#integration-table').hidden = !shown.length;
       const empty = document.querySelector('#integration-empty');
       empty.hidden = shown.length !== 0;
-      empty.textContent = componentTab === 'mcp' ? 'No MCP servers yet.' : 'No HTTP APIs yet.';
+      empty.textContent = INTEGRATION_FORMS[componentTab].empty;
+      const summarized = componentTab === 'webapp';
+      document.querySelector('#integration-summary-heading').hidden = !summarized;
       for (const item of shown) {
         const row = document.createElement('tr');
         const name = document.createElement('td'); name.textContent = item.name;
         const url = document.createElement('td'); url.className = 'root'; url.textContent = item.url;
         const access = document.createElement('td');
-        access.textContent = item.type === 'http' ? item.allow_methods.join(', ') : (item.tools ? `${item.tools.length} tool${item.tools.length === 1 ? '' : 's'}` : 'tools not loaded yet');
+        access.textContent = item.type === 'webapp' ? `read-only via ${item.browser}${item.keep_open ? ', kept open' : ''}${item.session ? ` — ${item.session.needs_you ? '⚠ ' : ''}${item.session.status}` : ''}` : item.type === 'http' ? item.allow_methods.join(', ') : (item.tools ? `${item.tools.length} tool${item.tools.length === 1 ? '' : 's'}` : 'tools not loaded yet');
         if (item.type === 'mcp' && item.tools) access.title = item.tools.map(tool => tool.name).join(', ');
         const headers = document.createElement('td'); headers.textContent = Object.keys(item.headers).join(', ') || '—';
         const actions = document.createElement('td'); const wrap = document.createElement('div'); wrap.className = 'integration-actions';
-        for (const [label, handler, danger] of [['Edit', () => editIntegration(item)], ['Test', () => testIntegration(item.name)], ['Delete', () => deleteIntegration(item.name), true]]) {
+        const buttons = [['Edit', () => editIntegration(item)], ['Test', () => testIntegration(item.name)]];
+        buttons.push(['Delete', () => deleteIntegration(item.name), true]);
+        for (const [label, handler, danger] of buttons) {
           const button = document.createElement('button'); button.type = 'button'; button.textContent = label; if (danger) button.className = 'danger';
           button.setAttribute('aria-label', `${label} ${item.name}`);
           button.addEventListener('click', () => Promise.resolve(handler()).catch(error => integrationStatus.textContent = error.message));
           wrap.append(button);
         }
         actions.append(wrap);
-        row.append(name, url, access, headers, actions);
+        row.append(name, url, access, headers);
+        if (summarized) {
+          const summary = document.createElement('td'); summary.className = 'component-summary';
+          summary.dataset.summaryFor = item.name; summary.componentInfo = item;
+          fillSummaryCell(summary, item);
+          row.append(summary);
+        }
+        row.append(actions);
         body.append(row);
       }
     }
@@ -2259,7 +2387,7 @@
         const useLabel = document.createElement('label');
         const use = document.createElement('input'); use.type = 'checkbox'; use.dataset.agentComponent = component.name;
         const type = component.type || 'shell';
-        use.disabled = !['read', 'exec', 'http', 'mcp'].some(kind => allow.has(kind));
+        use.disabled = !['read', 'exec', 'http', 'mcp', 'webapp'].some(kind => allow.has(kind));
         useLabel.append(use, component.name);
         const typeBadge = document.createElement('span'); typeBadge.className = `type-badge ${type}`; typeBadge.textContent = type;
         useLabel.append(typeBadge);
@@ -2270,7 +2398,7 @@
         execLabel.title = type === 'http'
           ? (execAllowed ? 'Let the agent send POST/PUT/PATCH/DELETE requests the API allows' : 'This API only allows GET')
           : (allow.has('exec') ? 'Let the agent run shell commands in this component' : 'This component does not allow exec');
-        execLabel.hidden = type === 'mcp';
+        execLabel.hidden = type === 'mcp' || type === 'webapp';
         const details = document.createElement('code');
         details.textContent = type === 'http' ? `${component.root} · ${(component.allow_methods || []).join(', ')}` : `${component.root} · ${component.allow.join(', ')}`;
         use.addEventListener('change', () => {
@@ -2545,6 +2673,7 @@
     integrationForm.addEventListener('submit', event => saveIntegration(event).catch(error => integrationStatus.textContent = error.message));
     document.querySelector('#integration-type').addEventListener('change', updateIntegrationType);
     document.querySelector('#integration-add-header').addEventListener('click', () => addIntegrationHeader());
+    document.querySelector('#browser-form').addEventListener('submit', event => saveBrowser(event).catch(error => browserStatus.textContent = error.message));
     document.querySelector('#integration-cancel').addEventListener('click', () => { resetIntegrationForm(); integrationStatus.textContent = ''; });
     document.querySelector('#integration-test').addEventListener('click', () => { if (editingIntegration) testIntegration(editingIntegration).catch(error => integrationStatus.textContent = error.message); });
     updateIntegrationType();
