@@ -3,7 +3,7 @@ name: Release VS Code extension
 on:
   push:
     tags:
-      - "vscode-v*.*.*"
+      - "vscode-v[0-9]*.[0-9]*.[0-9]*"
 
 permissions:
   contents: read
@@ -41,7 +41,7 @@ jobs:
         working-directory: vscode-extension
         env:
           RELEASE_VERSION: ${{ github.ref_name }}
-        run: node -e "const fs=require('fs'); const p='package.json'; const j=JSON.parse(fs.readFileSync(p)); j.version=process.env.RELEASE_VERSION.replace(/^v/, ''); fs.writeFileSync(p, JSON.stringify(j, null, 2)+'\\n')"
+          run: node -e "const fs=require('fs'); const p='package.json'; const j=JSON.parse(fs.readFileSync(p)); j.version=process.env.RELEASE_VERSION.replace(/^vscode-v/, ''); fs.writeFileSync(p, JSON.stringify(j, null, 2)+'\\n')"
       - name: Publish to Visual Studio Marketplace
         working-directory: vscode-extension
         run: npx --yes @vscode/vsce publish --oidc --allow-missing-repository --skip-license
