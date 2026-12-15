@@ -17,7 +17,7 @@ services:
       - data:/data
       - type: bind
         source: ./config.yaml
-        target: /CLIProxyAPI/config.yaml
+        target: /opt/llm-motherboard/config.yaml
         read_only: true
         bind:
           create_host_path: false

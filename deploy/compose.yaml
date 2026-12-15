@@ -1,0 +1,22 @@
+services:
+  motherboard:
+    image: ghcr.io/rijulg/llm-motherboard:${MOTHERBOARD_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      CLIENT_API_KEY: ${CLIENT_API_KEY:?CLIENT_API_KEY must be set}
+      MANAGEMENT_SECRET_KEY: ${MANAGEMENT_SECRET_KEY:?MANAGEMENT_SECRET_KEY must be set}
+    ports:
+      - "${MOTHERBOARD_BIND_ADDRESS:-127.0.0.1}:${MOTHERBOARD_PORT:-8319}:8319"
+    volumes:
+      - ./data:/data
+      - ./skills:/skills:ro
+      - ./config.yaml:/opt/llm-motherboard/config.yaml:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
