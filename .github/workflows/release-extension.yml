@@ -1,0 +1,54 @@
+name: Release VS Code extension
+
+on:
+  push:
+    tags:
+      - "vscode-v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Extension version, without the vscode-v prefix"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Extension checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Run tests
+        working-directory: vscode-extension
+        run: npm test
+      - name: Validate VSIX packaging
+        working-directory: vscode-extension
+        run: npx --yes @vscode/vsce package --no-dependencies --allow-missing-repository --skip-license --out /tmp/llm-motherboard.vsix
+
+  publish:
+    name: Publish VS Code extension
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/vscode-v')
+    runs-on: ubuntu-latest
+    environment: prd
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Set extension version
+        working-directory: vscode-extension
+        env:
+          RELEASE_VERSION: ${{ github.ref_name }}
+        run: node -e "const fs=require('fs'); const p='package.json'; const j=JSON.parse(fs.readFileSync(p)); j.version=process.env.RELEASE_VERSION.replace(/^vscode-v/, ''); fs.writeFileSync(p, JSON.stringify(j, null, 2)+'\\n')"
+      - name: Publish to Visual Studio Marketplace
+        working-directory: vscode-extension
+        run: npx --yes @vscode/vsce publish --oidc --allow-missing-repository --skip-license
