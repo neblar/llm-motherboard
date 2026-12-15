@@ -1,8 +1,9 @@
 name: Release VS Code extension
 
 on:
-  release:
-    types: [published]
+  push:
+    tags:
+      - "vscode-v*.*.*"
 
 permissions:
   contents: read
@@ -13,8 +14,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event.release.tag_name }}
       - uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -28,7 +27,6 @@ jobs:
   publish:
     name: Publish VS Code extension
     needs: test
-    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'vscode-v')
     runs-on: ubuntu-latest
     environment: prd
     permissions:
@@ -36,16 +34,14 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event.release.tag_name || github.ref_name }}
       - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: Set extension version
         working-directory: vscode-extension
         env:
-          RELEASE_VERSION: ${{ github.event.release.tag_name }}
-        run: node -e "const fs=require('fs'); const p='package.json'; const j=JSON.parse(fs.readFileSync(p)); j.version=process.env.RELEASE_VERSION.replace(/^vscode-v/, ''); fs.writeFileSync(p, JSON.stringify(j, null, 2)+'\\n')"
+          RELEASE_VERSION: ${{ github.ref_name }}
+        run: node -e "const fs=require('fs'); const p='package.json'; const j=JSON.parse(fs.readFileSync(p)); j.version=process.env.RELEASE_VERSION.replace(/^v/, ''); fs.writeFileSync(p, JSON.stringify(j, null, 2)+'\\n')"
       - name: Publish to Visual Studio Marketplace
         working-directory: vscode-extension
         run: npx --yes @vscode/vsce publish --oidc --allow-missing-repository --skip-license
